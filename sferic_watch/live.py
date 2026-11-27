@@ -369,13 +369,34 @@ UP_HOLD = 3
 DOWN_FRAC = 0.7               # level k drops when stat < DOWN_FRAC x its up condition...
 DOWN_HOLD = 15                # ...for 15 committed minutes in a row
 BLIND_HOLD = 15               # no statistic (too few trusted minutes) this long: step down one level
+# Buzz minutes: a minute untrusted ONLY for its gated share (comb share fine, front end fine) still feeds the level when the
+# gate blanked at most GATED_ALERT_MAX of it, with its confirmed count scaled to the open time, n / (1 - gated). The gate
+# blanks a window around each mains pulse, independent of when sferics arrive, so the open time samples the same rate.
+# Checked on 2026-11-26 (491 buzz minutes, gated 0.19-0.48): the raw rate fell with the gated share (r = -0.17 against
+# the local median), the scaled one hardly (r = -0.07). It slightly over-counts: sferics that escape the gate (> 6 dB) are
+# scaled up too. Above GATED_ALERT_MAX too little is left to read.
+GATED_ALERT_MAX = 0.5
+
+
+def alert_rate(row: dict) -> float | None:
+    """The confirmed rate a minute row gives the storm level, or None when the minute must not be used (see GATED_ALERT_MAX)."""
+    c = row.get("conf_per_min")
+    if c is None:
+        return None
+    if row.get("trusted"):
+        return float(c)
+    g = row.get("gated_frac")
+    if row.get("untrusted_because") == ["gated_frac"] and g is not None and g <= GATED_ALERT_MAX:
+        return float(c) / (1.0 - float(g))
+    return None
 
 
 class Alert:
     """Storm level from the gated, 16-30 kHz confirmed rate of TRUSTED minutes against a rolling baseline, with
     hysteresis (constants above). Untrusted minutes (report rule: comb share > 0.25 or gated share > 0.20; this also
     covers hum: a hum-flagged minute only stays trusted when the gate cleaned it; and a dead or clipped front end,
-    ``frontend_faults``) never enter the statistic or the baseline.
+    ``frontend_faults``) never enter the statistic or the baseline, with one exception: a minute untrusted only for a
+    gated share up to GATED_ALERT_MAX enters with its rate scaled to the open time (``alert_rate``).
 
     The baseline is the larger of the rolling 6 h median and the same-UTC-hour-band median of earlier days (when it
     has enough minutes): night propagation lifts the distant sferic rate by itself, so a fixed baseline would call
@@ -434,8 +455,8 @@ class Alert:
         if self.last_t is not None and t - self.last_t > STAT_MIN * 60:
             self.up_run = self.down_run = 0        # a long hole: earlier runs do not carry over it
         self.last_t = t
-        ok = bool(row.get("trusted")) and row.get("conf_per_min") is not None
-        v = float(row["conf_per_min"]) if ok else None
+        v = alert_rate(row)
+        ok = v is not None
         self.recent.append((t, v))
         frozen = self.level > 0 and self.since is not None and t - self.since < FREEZE_H * 3600
         if ok and not frozen:

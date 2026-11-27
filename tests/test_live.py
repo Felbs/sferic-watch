@@ -435,3 +435,16 @@ def test_store_repairs_a_torn_last_line(tmp_path):
     lines = (d / "minutes.jsonl").read_text().splitlines()
     assert len(lines) == 2 and all(json.loads(x) for x in lines)
     assert (d / "events.jsonl").read_text() == good
+
+
+def test_alert_rate_scales_buzz_minutes_to_open_time():
+    """A minute untrusted only for its gated share feeds the level with n / (1 - gated), up to GATED_ALERT_MAX;
+    comb share, front-end faults or too much gating keep it out, and a trusted minute is used as it is."""
+    from sferic_watch.live import alert_rate, GATED_ALERT_MAX
+    assert alert_rate({"trusted": True, "conf_per_min": 12.0, "gated_frac": 0.05, "untrusted_because": []}) == 12.0
+    buzz = {"trusted": False, "conf_per_min": 60.0, "gated_frac": 0.4, "untrusted_because": ["gated_frac"]}
+    assert alert_rate(buzz) == pytest.approx(100.0)
+    assert alert_rate({**buzz, "gated_frac": GATED_ALERT_MAX + 0.01}) is None
+    assert alert_rate({**buzz, "untrusted_because": ["gated_frac", "comb_share"]}) is None
+    assert alert_rate({**buzz, "untrusted_because": ["gated_frac", "no_signal"]}) is None
+    assert alert_rate({**buzz, "conf_per_min": None}) is None

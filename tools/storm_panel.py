@@ -39,7 +39,12 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import sys
+
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sferic_watch.live import alert_rate  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 COMB_TRUST_MAX = 0.25      # same rules as sferic_watch.report (kept here so the panel runs without the package)
@@ -166,7 +171,8 @@ def legs_from_live_minute(m):
             "gated_frac": m.get("gated_frac"), "hum_frac": m.get("hum_frac"),
             "v2_rate": m.get("v2_per_min"), "v2_chance": m.get("v2_chance_per_min"),
             "conf_rate": m.get("conf_per_min"),
-            "trusted": bool(m.get("trusted")), "why": list(m.get("untrusted_because") or []),
+            # usable the way the storm alert judges it: trusted, or only mildly mains-gated (rate scaled back up)
+            "trusted": alert_rate(m) is not None, "why": list(m.get("untrusted_because") or []),
             "detector_version": m.get("engine"),
             "n_tweeks": None, "h_km": None, "d_km": [], "carriers": {}}
 

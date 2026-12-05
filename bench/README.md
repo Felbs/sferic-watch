@@ -12,6 +12,12 @@ OnAir's own detector. "Ours vs OnAir" is then a diff on one table, not an argume
   Paths start with `~`, and there is no station position anywhere.
 - `inject.py`: the waveform banks (real, real_snr, synth), the injection schedule, and the peak-SNR yardstick.
 - `harness.py`: the scoring, the baseline detectors and the CLI.
+- `alert_replay.py`: replays the live watcher's storm-level rule, the old one (`alert_v1.py`, the frozen rule of
+  `live-1`) and the current one, over the watcher's recorded minutes and events (`history`) or over this corpus run
+  through the live chain (`corpus`), and sets the rises against the satellite. `glm` samples GOES GLM over the
+  record, `storm` replays the storm night on the mock radio after a quiet baseline from the record. It only reads the
+  watcher's files and writes under `~/.cache/sferic-watch-alert/` (verdicts and ring counts stay there, outside the
+  repo). Results: main README, *The storm level against the satellite*.
 
 ## Roles in the golden set
 

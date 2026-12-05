@@ -1227,7 +1227,9 @@ def cmd_alerts(a):
         # >= 3 per min
         sup = None if win is None else bool(win >= max(p75, 3.0))
         rows.append({"utc": al["utc"], "from": al["from"], "to": al["to"], "up": is_up, "capture": cid,
-                     "stat_conf_per_min": al["stat_conf_per_min"], "baseline": al["baseline_conf_per_min"],
+                     "statistic": al.get("statistic", "conf_per_min"),          # live-1 rows: confirmed rate
+                     "stat_per_min": al.get("stat_per_min", al.get("stat_conf_per_min")),
+                     "baseline": al.get("baseline_per_min", al.get("baseline_conf_per_min")),
                      "baseline_source": al["baseline_source"],
                      "glm_flashes_per_min_1000km_last10": None if win is None else round(win, 1),
                      "glm_capture_rate_per_min": {k: round(v, 1) for k, v in (c["glm_per_min"] if c else {}).items()},

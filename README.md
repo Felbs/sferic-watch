@@ -266,7 +266,12 @@ open (an open at boot has taken 254 s). The reason is in `state.json`
 (`exit_reason: radio_wedged: ...`). Each block is stamped from the
 host clock with the recorder's measured +26 ms stamp lag removed (GOES GLM
 pooled lag +25.9 ms, see below), and the host-vs-sample clock is checked on
-every read: a step or silent slip over 20 ms starts a new segment. The
+every read, over windows of at least 10 s. A change over 20 ms that is
+still there one window later is taken as real: up to 0.5 s the time line
+is moved by it and the segment goes on, more than that (a real host clock
+step: systemd-timesyncd only steps for over 0.4 s) starts a new segment. A
+change that is gone one window later was the reader running late and is
+ignored. The
 anchor after a gap comes from one read and is late by that read's jitter;
 it is refined on the next 16-read lag minimum (simulated at 10 ms mean
 jitter: median error 8.3 -> 0.1 ms, worst 41 -> 3 ms). The watcher looks
@@ -279,7 +284,9 @@ end powers with 2 s of context each side, frames on absolute positions, the
 hum flag's 10 s blocks with their edges, health); the gate and detector
 are then rerun on a rolling window of cached minutes (8 back, 1 ahead: as
 long as a banked capture, so the "whole" fold sees as much as offline),
-and only the oldest finished minute is written. **Delay: a stroke is
+and only the oldest finished minute is written. When two commits in a row
+have the same window (the first ten minutes of a segment, and its last),
+the gate run is reused, not repeated. **Delay: a stroke is
 written 61-121 s after it happened** (1 minute look-ahead + 2 s guard +
 about 1-2 s of CPU). **Warm-up:** after a start or a gap the window keeps
 its full 10 minutes, so the first minutes wait until 10 minutes are in
@@ -393,6 +400,16 @@ Known, not fixed:
   leaves a hole of an hour and one step back in time.
 - A `--radio mock` run takes no lock, so it can write into a running watcher's state dir.
 - Segment numbers restart at 0 after a restart.
+- A clock change of up to 0.5 s is absorbed without a new segment. The
+  watcher cannot tell samples the driver lost or repeated without an error
+  code from a reader that stays late: both are "the stream moved against
+  both clocks". So after such a change there may be up to half a second
+  missing or doubled somewhere in the last 20-70 s of that segment (an
+  event in a doubled piece is there twice); the minute row counts it in
+  `health.clock_steps`. From then on the segment's 1 s frames and minute
+  rows sit off the whole UTC second by the change (see the first item)
+  until the next segment starts. A change inside the first 10 s after a
+  start or gap is not seen at all.
 - When the driver is asked to close a stream that has died, the SDRplay
   library can abort the whole process (`ReleaseDevice() failed`, 4 times on
   the real radio, see below). Nothing in Python can catch that. systemd
@@ -438,6 +455,23 @@ none of them on the real driver):
 - **A mock file that does not exist retries for ever** — it fails at the
   start (exit 2).
 
+- **Gaps with reason `clock_steps`** (26 on the real radio, see below) —
+  the lag check ran on windows of 16 reads, 2 s with this driver's short
+  reads, so a reader thread that was late for 2 s looked like a clock
+  step, and every one cut the segment. Windows are now at least 10 s, a
+  change must last into the next window, and a small one is absorbed
+  (above). `state.json` and the log now say how big a change was and
+  whether the host clock or the stream moved.
+- **Ring drops every 12-13 minutes** (13 gaps on 2026-11-27) — after a
+  start or gap the first ten minutes were committed in one burst, and each
+  commit reran the gate on the same ten minutes: 20-45 s each on that
+  buzz-heavy night, 200-450 s in all. The worker's queue held 400 reads,
+  which is 52 s with this driver's short reads, plus 120 s of ring. The
+  overflow made a gap, the gap a new warm-up, the warm-up the next burst.
+  Now the gate run is reused while the window is the same (one run, not
+  ten), short reads are joined into 1 s messages, and the queue holds 15
+  minutes of signal (up to 225 MB in the daemon when it is full).
+
 ### On the real radio (RSPdx under systemd, 2026-11-15 to 2026-12-05)
 
 Not a test, a record: what the journal and the minute files of this one
@@ -446,10 +480,12 @@ installation show.
 | | |
 |---|---|
 | minutes written | 12 756 (about 8.9 days of signal; the service was stopped by hand for much of the rest, 57 starts in all) |
-| gap rows | 89: 47 from the watcher not running, the rest from clock steps, ring drops, timeouts and reopens |
+| gap rows | 89: 47 from the watcher not running, 26 with clock steps, 13 with ring drops, a few with timeouts and reopens (a row can have more than one reason) |
+| "clock steps" | 26 gaps, 224 minutes. For 25 of them the journal shows no host clock step (systemd-timesyncd logged none at those times). 22 came in two bursts, 2026-11-16 and 11-26/27; in the second the watcher's own commits took 20-27 s of CPU per minute. What made the reader late was not proven. The one 145-minute gap (2026-11-30 03:02Z) was the machine itself: it went down at 03:04Z and booted at 05:25Z; the watcher started 30 s before the first NTP sync of that boot, and that sync was the clock step in its gap row |
+| ring drops | 13 gaps on 2026-11-27 (6 974 blocks), one every 12-13 minutes: the warm-up burst loop described above |
 | overflows reported by the driver | 0 |
 | data delay (minute end to row written) | median 67.5 s |
-| stream died ("no samples for 60 s") | 4 times. Each time the reopen request ended in the driver aborting the process (see *Known, not fixed*), and systemd restarted it 30 s later |
+| stream died ("no samples for 60 s") | 4 times, 3 of them 1-3 minutes after the SDRplay service process itself had crashed (its core dumps are on the machine). Each time the reopen request ended in the driver aborting the process (see *Known, not fixed*), and systemd restarted it 30 s later |
 | slow open | once, at boot: the driver's open took 254 s. The watchdog then asked for a needless reopen (fixed above) |
 | disk full | once (2026-12-02): one `state.json` write failed, the watcher kept running |
 | systemd stop | flushes: a stop after 25.7 minutes of run wrote all 24 whole minutes, in about 6 s |

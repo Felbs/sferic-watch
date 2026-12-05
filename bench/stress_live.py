@@ -896,7 +896,9 @@ def cmd_faults(a):
         r.finish()
         o1 = outputs_summary(sd)
         st1 = read_state(sd)
-        r2 = Run(os.path.join(out, "run2"), [_vf(FAULT_FILES[2])], speed=10.0, state_dir=sd).start()
+        # two captures: with warm-up a single 10-minute capture commits nothing before its end, so the 3 minutes
+        # were first seen when the daemon was already leaving and the SIGTERM hit a finished process (rc -15)
+        r2 = Run(os.path.join(out, "run2"), [_vf(FAULT_FILES[2]), _vf(EXTRA[0])], speed=10.0, state_dir=sd).start()
         r2.wait(max_s=1e9, on_tick=wait_minutes(r2, 3))
         rc2, _ = r2.term(signal.SIGTERM)
         r2.finish()
@@ -917,7 +919,7 @@ def cmd_faults(a):
         with open(p, "ab") as f:
             f.write(b"\0" * 4096 + b"\n" + ev_lines[0])
         torn["events_nul_block"] = jsonl_check(p)["bad"]
-        r3 = Run(os.path.join(out, "run3"), [_vf(EXTRA[0])], speed=10.0, state_dir=sd).start()
+        r3 = Run(os.path.join(out, "run3"), [_vf(EXTRA[1]), _vf(EXTRA[2])], speed=10.0, state_dir=sd).start()
         r3.wait(max_s=1e9, on_tick=wait_minutes(r3, 3))
         rc3, _ = r3.term(signal.SIGTERM)
         r3.finish()

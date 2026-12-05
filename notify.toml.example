@@ -1,0 +1,36 @@
+# Settings for the storm notifier (python -m sferic_watch.notify). Every line is optional; what is written here is
+# what the notifier does with no file at all. To change something:
+#   mkdir -p ~/.config/sferic-watch
+#   cp notify.toml.example ~/.config/sferic-watch/notify.toml      # then edit, then: systemctl --user restart sferic-notify
+# The live file may hold a secret (the phone push address). It lives outside the repo; never commit it.
+
+[notify]
+desktop = true              # show desktop notifications on this machine
+announce_active = false     # also announce the lowest level, "active" (default: only storm and severe)
+repeat_minutes = 30         # the same level is announced at most once in this many minutes (flapping)
+max_age_minutes = 120       # after the notifier was down: alerts older than this are not shown any more
+poll_seconds = 5            # how often it looks at the watcher's files
+
+[watchdog]
+enabled = true              # say once when the watcher looks dead although its service is running
+unit = "sferic-watch.service"
+stale_minutes = 5           # "dead" = no heartbeat in state.json for this long
+
+[webhook]
+# Phone push. OFF while url is empty. One HTTP POST per announcement; it carries only the sentence
+# "Storm watcher: lightning activity is SEVERE (17x the usual for this hour), <local time> (21:26 UTC)": no position,
+# no satellite counts.
+url = ""                    # ntfy-style: "https://ntfy.example.org/your-secret-topic"; Home Assistant:
+                            # "http://homeassistant.local:8123/api/webhook/your-webhook-id"
+auth_header = ""            # optional, e.g. "Authorization: Bearer your-token"
+format = "text"             # "text": the sentence as the body, Title/Priority headers (ntfy)
+                            # "json": {"title", "message", "level", "urgency"} (Home Assistant and most others)
+timeout_seconds = 10
+
+[satellite]
+enabled = true              # check every rise against the GOES lightning satellite (writes alerts_checked.jsonl)
+notify = true               # ...and send a follow-up for the rises that were announced
+delay_minutes = 8           # first try this long after the alert time (the satellite files need a few minutes)
+retry_minutes = 5           # not there yet / no network: try again after this long
+give_up_hours = 6           # ...until the alert is this old
+timeout_seconds = 600       # one check may take this long at most

@@ -1,0 +1,38 @@
+# Storm notifier for sferic-watch, as a systemd --user service. NOT installed or enabled by anything in this repo.
+#
+# It only reads the watcher's files and shows desktop notifications (and an optional phone push). It never touches
+# the radio and is a separate service on purpose: stopping, restarting or breaking it cannot disturb the watcher.
+#
+# Install by hand when wanted:
+#   mkdir -p ~/.config/systemd/user
+#   cp ~/Projects/sferic-watch/systemd/sferic-notify.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now sferic-notify     # start now and at every login
+#   journalctl --user -u sferic-notify -f           # what it announced and why not
+# Remove:
+#   systemctl --user disable --now sferic-notify && rm ~/.config/systemd/user/sferic-notify.service
+#
+# Settings (optional): ~/.config/sferic-watch/notify.toml, see notify.toml.example. Restart the service after a change.
+# Paths assume the repo at ~/Projects/sferic-watch and the venv at ~/Projects/.venv; edit both lines if not.
+
+[Unit]
+Description=sferic-watch storm notifier (desktop notifications for storm levels)
+Documentation=file://%h/Projects/sferic-watch/docs/ALERTS.md
+# Notifications go to the desktop shell over the session bus; start after the graphical session is up. (Only an
+# ordering: without a graphical session the notifier still runs and logs "NOT shown".)
+After=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/sferic-watch
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/Projects/.venv/bin/python -m sferic_watch.notify
+Restart=on-failure
+RestartSec=20
+# about 30 MB idle; the satellite check (a child process, a few times a day at most) peaks near 150 MB for a minute
+MemoryMax=600M
+Nice=10
+CPUQuota=50%
+
+[Install]
+WantedBy=default.target

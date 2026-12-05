@@ -234,8 +234,16 @@ def live_alert(state, legs):
             msgs.append(f"WATCHER {str(state.get('status', '?')).upper()} (heartbeat {age:.0f} s ago)")
         a = state.get("alert") or {}
         if a.get("level", 0) > 0:
-            msgs.append(f"STORM LEVEL {a.get('name', '?').upper()}: {a.get('stat_conf_per_min')} confirmed/min "
-                        f"vs baseline {a.get('baseline_conf_per_min')} ({a.get('baseline_source')})")
+            if "stat_per_min" in a:                     # live-2: two-band rate above chance
+                stat, base, unit = a.get("stat_per_min"), a.get("baseline_per_min"), "two-band/min"
+            else:                                       # a state.json written by live-1: confirmed rate
+                stat, base, unit = a.get("stat_conf_per_min"), a.get("baseline_conf_per_min"), "confirmed/min"
+            msgs.append(f"STORM LEVEL {a.get('name', '?').upper()}: {stat} {unit} vs baseline {base} "
+                        f"({a.get('baseline_source')})")
+        if a.get("hold") == "frontend_step":            # the level cannot rise: say so instead of showing a calm sky
+            fs = a.get("frontend_step") or {}
+            msgs.append(f"STORM LEVEL BLIND: receiver changed at {str(fs.get('utc', '?'))[11:16]}Z "
+                        f"(NAA +{fs.get('naa_step_db', '?')} dB), baseline being learned again")
     j = jump_alert(legs)
     if j:
         msgs.append(j["msg"])

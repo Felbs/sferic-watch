@@ -183,6 +183,78 @@
     "n_minutes": {"type": "integer", "minimum": 0},
     "n_minutes_untrusted": {"type": "integer", "minimum": 0}
    }
+  },
+  "live_minute": {
+   "type": "object",
+   "description": "NOT part of a session file: one line of the live watcher's minutes.jsonl (sferic_watch.live, tag \"live\": \"live-2\"; rows tagged live-1 have no periodic_* fields). Gap rows ({\"gap\": true, ...}) are described in the live module doc.",
+   "required": ["utc", "t", "dur_s", "n_events", "rate_per_min", "n_conf", "conf_per_min", "v2_per_min", "v2_chance_per_min", "hum_frac", "gated_frac", "comb_share", "comb_chance", "periodic_ms", "periodic_share", "periodic_z", "trusted", "untrusted_because", "health", "segment", "seg_minute", "engine", "live"],
+   "properties": {
+    "utc": {"type": "string"},
+    "t": {"type": "number", "description": "start of the minute, epoch s"},
+    "dur_s": {"type": "number"},
+    "n_events": {"type": "integer", "minimum": 0},
+    "rate_per_min": {"type": "number", "minimum": 0},
+    "rate_open_per_min": {"type": ["number", "null"]},
+    "n_conf": {"type": "integer", "minimum": 0},
+    "conf_per_min": {"type": "number", "minimum": 0, "description": "events with 16-30 kHz confirmation (+6 dB) per minute; the storm level of live-1 counted this"},
+    "v2_per_min": {"type": "number", "minimum": 0, "description": "events with a 16-30 kHz impulse peak within 0.5 ms, per minute; less v2_chance_per_min it is what the storm level of live-2 counts"},
+    "v2_chance_per_min": {"type": "number", "minimum": 0},
+    "hum_frac": {"type": "number"},
+    "gated_frac": {"type": "number"},
+    "comb_share": {"type": ["number", "null"]},
+    "comb_chance": {"type": "number"},
+    "periodic_ms": {"type": ["number", "null"], "description": "period of the strongest regular pulse train among the minute's events, 2-40 ms (sferic_watch.periodic); null with fewer than 2 events"},
+    "periodic_share": {"type": ["number", "null"], "description": "share of the minute's events that have a partner one period after them (+-0.25 ms), beyond what the minute's own lag histogram gives next to that lag"},
+    "periodic_z": {"type": ["number", "null"], "description": "that excess in sigmas of its null; the minute is untrusted for \"periodic\" at share >= 0.15, z >= 8 and at least 60 events"},
+    "trusted": {"type": "boolean"},
+    "untrusted_because": {"type": "array", "items": {"enum": ["comb_share", "gated_frac", "periodic", "frontend_dead", "frontend_floor_high", "frontend_clipping"]}},
+    "health": {"type": "object", "description": "floor_dbfs, naa_db, naa_dbfs (the front-end step rule reads it), dc_dbfs, clipped, too_wide, radio fault counters of the minute, clock_drift_ppm"},
+    "segment": {"type": "integer"},
+    "seg_minute": {"type": "integer"},
+    "lookahead_min": {"type": "integer"},
+    "cpu_s": {"type": ["number", "null"]},
+    "delay_s": {"type": ["number", "null"]},
+    "engine": {"type": "string"},
+    "live": {"type": "string", "description": "live-1: storm level from conf_per_min; live-2 (2026-12-05): two-band level, periodic veto, front-end step, segment hold"}
+   }
+  },
+  "live_alert": {
+   "type": "object",
+   "description": "NOT part of a session file: one line of the live watcher's alerts.jsonl (a change of the storm level) as live-2 writes it. Rows of live-1 have no \"live\" and no \"statistic\" field and carry stat_conf_per_min / baseline_conf_per_min (confirmed rate) in place of stat_per_min / baseline_per_min.",
+   "required": ["utc", "t", "from", "to", "reason", "statistic", "stat_per_min", "baseline_per_min", "baseline_source", "ratio", "trusted_recent", "live"],
+   "properties": {
+    "utc": {"type": "string"},
+    "t": {"type": "number"},
+    "from": {"enum": ["quiet", "active", "storm", "severe"]},
+    "to": {"enum": ["quiet", "active", "storm", "severe"]},
+    "reason": {"enum": ["rate", "no_trusted_minutes", "no_baseline"], "description": "no_baseline: stepped down because a front-end step took the baseline away"},
+    "statistic": {"enum": ["two_band_excess"], "description": "v2_per_min - v2_chance_per_min of usable minutes, scaled to the open time on mains-gated minutes"},
+    "stat_per_min": {"type": ["number", "null"], "description": "10-minute median of the statistic"},
+    "baseline_per_min": {"type": ["number", "null"]},
+    "baseline_source": {"enum": ["rolling_6h", "hour_band", "learning"]},
+    "ratio": {"type": ["number", "null"]},
+    "trusted_recent": {"type": "integer", "description": "usable minutes among the last 10"},
+    "live": {"type": "string"}
+   }
+  },
+  "live_alert_state": {
+   "type": "object",
+   "description": "NOT part of a session file: the \"alert\" block of the live watcher's state.json (live-2).",
+   "properties": {
+    "level": {"type": "integer", "minimum": 0, "maximum": 3},
+    "name": {"enum": ["quiet", "active", "storm", "severe"]},
+    "statistic": {"enum": ["two_band_excess"]},
+    "stat_per_min": {"type": ["number", "null"]},
+    "baseline_per_min": {"type": ["number", "null"]},
+    "baseline_source": {"enum": ["rolling_6h", "hour_band", "learning"]},
+    "ratio": {"type": ["number", "null"]},
+    "trusted_recent": {"type": "integer"},
+    "status": {"enum": ["ok", "too_few_trusted_minutes", "learning_baseline", "no_minutes_yet"]},
+    "hold": {"enum": [null, "new_segment", "frontend_step"], "description": "why the level cannot rise now: the first 10 minutes after a hole in the minute rows, or the baseline is being learned again after a front-end step"},
+    "segment_min": {"type": "integer", "description": "minutes since the last hole in the minute rows"},
+    "frontend_step": {"type": ["object", "null"], "description": "the last front-end step: t, utc, naa_step_db (NAA level of 3 minutes over the 75th percentile of the 30 minutes before, at least 6 dB)"},
+    "since": {"type": ["number", "null"], "description": "time of the last level change, epoch s"}
+   }
   }
  }
 }

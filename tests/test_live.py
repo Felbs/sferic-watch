@@ -192,7 +192,7 @@ def test_chain_memory_is_bounded(scene):
 # ----------------------------------------------------------------------------- alert
 
 def row(rate, trusted=True):
-    return {"conf_per_min": rate, "trusted": trusted}
+    return {"v2_per_min": rate, "v2_chance_per_min": 0.0, "trusted": trusted}
 
 
 def feed(al, t0, rates, trusted=True):
@@ -209,10 +209,11 @@ def test_alert_learns_then_rises_with_hysteresis_and_falls():
     al = lv.Alert(notifier=got.append)
     t = T0
     assert feed(al, t, [12.0] * 120) == []                   # 2 h of quiet: baseline 12/min
-    assert al.last["status"] == "ok" and al.last["baseline_conf_per_min"] == pytest.approx(12.0)
+    assert al.last["status"] == "ok" and al.last["baseline_per_min"] == pytest.approx(12.0)
     t += 120 * 60
     up = feed(al, t, [100.0] * 20)
-    assert [a["to"] for a in up] == ["storm"]               # 100 >= 6 x 12 and >= 80: straight to "storm"
+    assert [a["to"] for a in up] == ["storm"]               # 100 >= 6 x 12 and >= 60: straight to "storm"
+    assert up[0]["statistic"] == lv.STAT_KIND and up[0]["live"] == lv.LIVE_VERSION and up[0]["stat_per_min"] == 100.0
     assert got == up                                        # the notifier saw it
     t += 20 * 60
     down = feed(al, t, [12.0] * 60)
@@ -400,8 +401,15 @@ def test_panel_live_view_reads_the_daemon_files(tmp_path, scene):
     assert a is not None and "WATCHER STOPPED" in a["msg"]
     st["status"], st["heartbeat_t"] = "running", time.time()
     st["alert"] = {"level": 2, "name": "storm", "stat_conf_per_min": 90.0, "baseline_conf_per_min": 12.0,
-                   "baseline_source": "rolling_6h"}
-    assert "STORM LEVEL STORM" in sp.live_alert(st, legs)["msg"]
+                   "baseline_source": "rolling_6h"}                      # a state.json written by live-1
+    assert "STORM LEVEL STORM: 90.0 confirmed/min" in sp.live_alert(st, legs)["msg"]
+    st["alert"] = {"level": 2, "name": "storm", "statistic": "two_band_excess", "stat_per_min": 77.0,
+                   "baseline_per_min": 11.0, "baseline_source": "rolling_6h"}
+    assert "STORM LEVEL STORM: 77.0 two-band/min vs baseline 11.0" in sp.live_alert(st, legs)["msg"]
+    st["alert"] = {"level": 0, "name": "quiet", "hold": "frontend_step", "baseline_source": "learning",
+                   "frontend_step": {"utc": "2026-11-15T16:09:59Z", "naa_step_db": 14.3}}
+    a = sp.live_alert(st, legs)
+    assert a is not None and "receiver changed" in a["msg"] and "14.3 dB" in a["msg"]
 
 
 def test_daemon_survives_a_chain_error(tmp_path, scene, monkeypatch):
@@ -460,14 +468,21 @@ def test_store_repairs_a_torn_last_line(tmp_path):
     assert (d / "events.jsonl").read_text() == good
 
 
-def test_alert_rate_scales_buzz_minutes_to_open_time():
-    """A minute untrusted only for its gated share feeds the level with n / (1 - gated), up to GATED_ALERT_MAX;
-    comb share, front-end faults or too much gating keep it out, and a trusted minute is used as it is."""
+def test_alert_rate_is_the_two_band_rate_above_chance_scaled_to_open_time():
+    """The level counts two-band coincidences above their chance level, not the confirmed rate. A minute untrusted
+    only for its gated share feeds the level with n / (1 - gated), up to GATED_ALERT_MAX; comb share, a periodic
+    train, front-end faults or too much gating keep it out, and a trusted minute is used as it is."""
     from sferic_watch.live import alert_rate, GATED_ALERT_MAX
-    assert alert_rate({"trusted": True, "conf_per_min": 12.0, "gated_frac": 0.05, "untrusted_because": []}) == 12.0
-    buzz = {"trusted": False, "conf_per_min": 60.0, "gated_frac": 0.4, "untrusted_because": ["gated_frac"]}
+    ok = {"trusted": True, "conf_per_min": 900.0, "v2_per_min": 14.0, "v2_chance_per_min": 2.0, "gated_frac": 0.05,
+          "untrusted_because": []}
+    assert alert_rate(ok) == 12.0                             # 900 confirmed a minute do not matter
+    assert alert_rate({**ok, "v2_per_min": 1.0}) == 0.0       # never negative
+    buzz = {"trusted": False, "conf_per_min": 5.0, "v2_per_min": 66.0, "v2_chance_per_min": 6.0, "gated_frac": 0.4,
+            "untrusted_because": ["gated_frac"]}
     assert alert_rate(buzz) == pytest.approx(100.0)
     assert alert_rate({**buzz, "gated_frac": GATED_ALERT_MAX + 0.01}) is None
     assert alert_rate({**buzz, "untrusted_because": ["gated_frac", "comb_share"]}) is None
+    assert alert_rate({**buzz, "untrusted_because": ["gated_frac", "periodic"]}) is None
+    assert alert_rate({**ok, "trusted": False, "untrusted_because": ["periodic"]}) is None
     assert alert_rate({**buzz, "untrusted_because": ["gated_frac", "no_signal"]}) is None
-    assert alert_rate({**buzz, "conf_per_min": None}) is None
+    assert alert_rate({**buzz, "v2_per_min": None}) is None

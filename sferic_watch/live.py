@@ -50,9 +50,12 @@ events.jsonl   one line per stroke that passed the mains gate: ``utc`` (ISO, mic
                ``width_us``, ``floor_dbfs``. Impulses the gate rejected are not written.
 minutes.jsonl  one line per committed minute: ``rate_per_min`` (gated sky rate), ``conf_per_min`` (gated AND
                confirmed), ``v2_per_min`` (two-band coincidence) with its chance level, ``hum_frac``,
-               ``gated_frac``, ``comb_share``, ``trusted`` / ``untrusted_because`` (report rule: comb share over 0.25
-               or gated share over 0.20; and ``frontend_dead`` / ``frontend_floor_high`` / ``frontend_clipping``
-               from the health numbers, ``frontend_faults``), ``health`` (detector-band floor dBFS, NAA level, 0 Hz
+               ``gated_frac``, ``comb_share``, ``periodic_ms`` / ``periodic_share`` / ``periodic_z`` (the strongest
+               regular pulse train among the minute's events, ``sferic_watch.periodic``), ``trusted`` /
+               ``untrusted_because`` (report rule: comb share over 0.25 or gated share over 0.20; ``periodic`` when
+               the minute is dominated by such a train; and ``frontend_dead`` / ``frontend_floor_high`` /
+               ``frontend_clipping`` from the health numbers, ``frontend_faults``), ``health`` (detector-band
+               floor dBFS, NAA level, 0 Hz
                tone, clipped samples, radio fault counters during the minute, host-vs-sample clock drift ppm),
                ``delay_s`` (data delay: radio clock at commit minus the minute's end), ``cpu_s``.
                Gap rows: ``{"gap": true, "t", "t_end", "missing_min", "reason", "radio"}`` just before the first
@@ -60,9 +63,15 @@ minutes.jsonl  one line per committed minute: ``rate_per_min`` (gated sky rate),
                readers skip rows with ``gap``. With reason ``clock_steps`` also ``clock_shift_s`` /
                ``clock_shift_kind`` (the last confirmed jump, ``radio`` module doc): after a large host clock
                jump the hole in the minute times is that jump, not lost signal.
-alerts.jsonl   one line per storm-level change (``Alert``).
-state.json     status, heartbeat, uptime, radio stats, the last minute (``last_minute``), the alert level, disk;
-               written atomically (temp file + rename) every few seconds.
+alerts.jsonl   one line per storm-level change (``Alert``): ``from``, ``to``, ``reason``, ``statistic``,
+               ``stat_per_min``, ``baseline_per_min``, ``baseline_source``, ``ratio``, ``trusted_recent``, ``live``.
+state.json     status, heartbeat, uptime, radio stats, the last minute (``last_minute``), the alert level and why it
+               cannot rise when it cannot (``alert.hold``, ``alert.frontend_step``), disk; written atomically (temp
+               file + rename) every few seconds.
+Rows carry ``"live": LIVE_VERSION``. ``live-1`` (to 2026-12-05): storm level from the confirmed rate, no periodic
+fields, alert rows with ``stat_conf_per_min`` / ``baseline_conf_per_min``. ``live-2``: the fields above. The event
+detection (``engine``) is the same in both. Field by field: ``schema.json``, ``$defs`` ``live_minute``,
+``live_alert``, ``live_alert_state``.
 archive/       the .jsonl files of earlier UTC days (``events-YYYYMMDD.jsonl`` ...), kept ``keep_days`` (30).
 raw/           optional (``--raw``) per-minute .cs16 + .json sidecar, kept ``keep_raw_days``; raw recording stops
                (and state.json warns) when the disk has less than ``min_free_gb`` (5 GB) free; below 0.5 GB the
@@ -79,7 +88,10 @@ every FOREIGN_CHECK_S (10 s): a dlayer_run.py started later makes the watcher cl
 Restart
 -------
 On start the storm level is rebuilt from the minute files of the last 8 days (``Alert.restore``: baseline, hour
-bands, level), and the time the watcher was not running gets a gap row (reason ``watcher_not_running``).
+bands, level, the last front-end step), and the time the watcher was not running gets a gap row (reason
+``watcher_not_running``). Rows written by ``live-1`` are read like any other (they hold the two-band numbers), so
+the first start of ``live-2`` has its baseline at once; the level cannot rise in the first SEG_HOLD_MIN minutes
+after any start.
 """
 from __future__ import annotations
 
@@ -109,6 +121,7 @@ from sferic_watch import detect as dt
 from sferic_watch import health as hl
 from sferic_watch import humflag as hf
 from sferic_watch import mainsgate as mg
+from sferic_watch import periodic as pdc
 from sferic_watch import pipeline as pl
 from sferic_watch import radio as rd
 from sferic_watch import report as rp
@@ -136,7 +149,7 @@ KEEP_DAYS = 30
 KEEP_RAW_DAYS = 2
 MIN_FREE_GB = 5.0
 MIN_FREE_JSONL_GB = 0.5
-LIVE_VERSION = "live-1"
+LIVE_VERSION = "live-2"            # live-2 (2026-12-05): two-band storm level, periodic-train veto, front-end step hold
 
 
 def iso(t: float, us: bool = False) -> str:
@@ -171,6 +184,22 @@ def frontend_faults(h: dict, n_samples: int) -> list[str]:
     if h.get("clipped") is not None and h["clipped"] > CLIP_SHARE * 2 * n_samples:
         out.append("frontend_clipping")
     return out
+
+
+def periodic_fields(row: dict, t) -> bool:
+    """Put the periodic-train numbers of a minute into its row (``periodic_ms``, ``periodic_share``, ``periodic_z``:
+    the strongest regular train among the minute's gated event times ``t``, ``sferic_watch.periodic.train``) and,
+    when the minute is dominated by that train, mark it untrusted with the reason ``periodic``. Returns whether it
+    did. The same call serves the live chain at commit time and the replay of rows written before live-2."""
+    res = pdc.train(t)
+    row["periodic_ms"] = res["period_ms"] if res else None
+    row["periodic_share"] = res["share"] if res else None
+    row["periodic_z"] = res["z"] if res else None
+    if not pdc.is_periodic(res):
+        return False
+    row["trusted"] = False
+    row["untrusted_because"] = list(row.get("untrusted_because") or []) + ["periodic"]
+    return True
 
 
 def atomic_write_json(path: str, doc: dict) -> None:
@@ -336,6 +365,7 @@ class Chain:
                   "conf": ev["conf"][k], "conf_db": ev["conf_db"][k], "coinc_hi": coinc[k], "hum": ev["hum"][k],
                   "width_s": ev["width_s"][k], "floor_dbfs": ev["floor_dbfs"][k]}
         row["t0_s"] = _r(c * N / fs, 3)
+        periodic_fields(row, events["t_start"])   # a machine's pulse train in the gated events: never trusted
         bad = frontend_faults(self.cache[c]["health"], N) if self.health else []
         if bad:                                   # dead or saturated front end: no sky reading, never trusted
             row["trusted"] = False
@@ -406,76 +436,111 @@ class Chain:
 # ======================================================================================= storm level
 
 LEVELS = ("quiet", "active", "storm", "severe")
+STAT_KIND = "two_band_excess"  # what the level counts (``alert_rate``); alert rows carry it as "statistic"
 STAT_MIN = 10                 # the level statistic: median over the last 10 minutes...
-STAT_NEED = 5                 # ...of at least 5 trusted ones (else the level holds)
-BASE_HOURS = 6.0              # rolling baseline: trusted minutes of the last 6 h...
+STAT_NEED = 5                 # ...of at least 5 usable ones (else the level holds)
+BASE_HOURS = 6.0              # rolling baseline: usable minutes of the last 6 h...
 BASE_SKIP_MIN = 30            # ...except the last 30 min (a storm must not raise its own baseline at once)
-BASE_NEED = 60                # baseline needs this many trusted minutes (else the level stays "learning")
+BASE_NEED = 60                # baseline needs this many usable minutes (else the level stays "learning")
 BAND_DAYS = 7                 # hour-band baseline: same UTC hour +-1 h on the previous 7 days...
-BAND_NEED = 120               # ...used when it has this many trusted minutes
-BASE_FLOOR = 10.0             # baseline never below this (confirmed strokes per minute)
+BAND_NEED = 120               # ...used when it has this many usable minutes
+BASE_FLOOR = 8.0              # baseline never below this (two-band strokes per minute above chance)
 FREEZE_H = 6.0                # minutes while the level is above quiet stay out of the baseline, for at most 6 h
-# level k needs stat >= UP_RATIO[k] x baseline AND stat >= UP_MIN[k] (confirmed / min), for UP_HOLD minutes
+# level k needs stat >= UP_RATIO[k] x baseline AND stat >= UP_MIN[k] (two-band / min above chance), for UP_HOLD minutes
 UP_RATIO = (None, 3.0, 6.0, 12.0)
-UP_MIN = (None, 40.0, 80.0, 200.0)
+UP_MIN = (None, 30.0, 60.0, 150.0)
 UP_HOLD = 3
 DOWN_FRAC = 0.7               # level k drops when stat < DOWN_FRAC x its up condition...
 DOWN_HOLD = 15                # ...for 15 committed minutes in a row
-BLIND_HOLD = 15               # no statistic (too few trusted minutes) this long: step down one level
-# Buzz minutes: a minute untrusted ONLY for its gated share (comb share fine, front end fine) still feeds the level when the
-# gate blanked at most GATED_ALERT_MAX of it, with its confirmed count scaled to the open time, n / (1 - gated). The gate
-# blanks a window around each mains pulse, independent of when sferics arrive, so the open time samples the same rate.
-# Checked on 2026-11-26 (491 buzz minutes, gated 0.19-0.48): the raw rate fell with the gated share (r = -0.17 against
-# the local median), the scaled one hardly (r = -0.07). It slightly over-counts: sferics that escape the gate (> 6 dB) are
-# scaled up too. Above GATED_ALERT_MAX too little is left to read.
+BLIND_HOLD = 15               # no statistic (or no baseline after a front-end step) this long: step down one level
+# Buzz minutes: a minute untrusted ONLY for its gated share (comb share fine, front end fine, no periodic train) still
+# feeds the level when the gate blanked at most GATED_ALERT_MAX of it, with its count scaled to the open time,
+# n / (1 - gated). The gate blanks a window around each mains pulse, independent of when sferics arrive, so the open
+# time samples the same rate. Checked on 2026-11-26 (491 buzz minutes, gated 0.19-0.48) for the confirmed rate: the raw
+# rate fell with the gated share (r = -0.17 against the local median), the scaled one hardly (r = -0.07). Above
+# GATED_ALERT_MAX too little is left.
 GATED_ALERT_MAX = 0.5
+SEG_GAP_S = 90.0              # minute rows further apart than this: a new segment (the stream had a hole, or a restart)
+SEG_HOLD_MIN = 10             # no rise in the first 10 minutes of a segment (the statistic window lies inside it)
+# Front-end step: the NAA line (24 kHz, health.naa_dbfs) is the only steady signal of known strength in the band. When
+# its level over the last STEP_NOW_MIN minutes stands STEP_DB over what it was in the STEP_REF_MIN minutes before (their
+# 75th percentile: the sunrise and sunset fades of the NAA path dip 10-25 dB for some minutes and come back, a recovery
+# to where it was is no step), the receiver is not the one the baseline was learned on: the baseline starts again.
+STEP_DB = 6.0
+STEP_NOW_MIN = 3
+STEP_REF_MIN = 30
+STEP_REF_Q = 75.0
+STEP_REF_NEED = 5             # reference minutes needed before a step can be called
+STEP_SNR_DB = 5.0             # NAA must stand this far over its neighbourhood in 2 of the STEP_NOW_MIN minutes
+NAA_ABSENT_DBFS = -130.0      # levels are clamped here (an absent line is written as -300)
 
 
 def alert_rate(row: dict) -> float | None:
-    """The confirmed rate a minute row gives the storm level, or None when the minute must not be used (see GATED_ALERT_MAX)."""
-    c = row.get("conf_per_min")
-    if c is None:
+    """What a minute row gives the storm level: its two-band coincident rate above chance (``v2_per_min`` minus
+    ``v2_chance_per_min``: gated events with a 16-30 kHz impulse within 0.5 ms, less what two independent trains of
+    those sizes would give), or None when the minute must not be used. A trusted minute counts as it is, a minute
+    untrusted only for its gated share counts scaled to the open time (see GATED_ALERT_MAX); every other untrusted
+    minute (comb share, a periodic train, a dead or clipped front end) is left out."""
+    v = row.get("v2_per_min")
+    if v is None:
         return None
+    x = max(0.0, float(v) - float(row.get("v2_chance_per_min") or 0.0))
     if row.get("trusted"):
-        return float(c)
+        return x
     g = row.get("gated_frac")
     if row.get("untrusted_because") == ["gated_frac"] and g is not None and g <= GATED_ALERT_MAX:
-        return float(c) / (1.0 - float(g))
+        return x / (1.0 - float(g))
     return None
 
 
 class Alert:
-    """Storm level from the gated, 16-30 kHz confirmed rate of TRUSTED minutes against a rolling baseline, with
-    hysteresis (constants above). Untrusted minutes (report rule: comb share > 0.25 or gated share > 0.20; this also
-    covers hum: a hum-flagged minute only stays trusted when the gate cleaned it; and a dead or clipped front end,
-    ``frontend_faults``) never enter the statistic or the baseline, with one exception: a minute untrusted only for a
-    gated share up to GATED_ALERT_MAX enters with its rate scaled to the open time (``alert_rate``).
+    """Storm level from the two-band coincident rate above chance of USABLE minutes (``alert_rate``) against a
+    rolling baseline, with hysteresis (constants above).
+
+    Why the two-band rate and not the confirmed rate (``conf_per_min``, the statistic of ``live-1``): the first
+    satellite check of the live record (2026-11-15 to 12-04, ``glm_check``) confirmed 3 of 18 rises. In the minute
+    rows, 8 of the 18 came with the confirmed rate up 2-4x while the two-band rate stayed flat (dense, weak,
+    narrow-band events: surviving 120 Hz buzz and a local morning source), the 3 "confirmed" ones among them. A
+    16-30 kHz level of +6 dB at the moment of a 2.5-9 kHz impulse is cheap for local noise; a separate impulse in
+    the high band within 0.5 ms is not, and its chance level is known and subtracted.
+
+    Three more guards, each for a mechanism seen in the record:
+
+    * ``periodic`` minutes (``sferic_watch.periodic``: the events keep time, a machine) are untrusted and never
+      counted. A local machine passed both bands and raised "severe" twice on 2026-12-04.
+    * Front-end step (STEP_* above): the baseline is dropped and learned again from the minutes after the step
+      (``baseline_source`` "learning", ``hold`` "frontend_step" until the rolling baseline is back, at least
+      BASE_SKIP_MIN + BASE_NEED minutes). 6 of the 7 rises of 2026-11-15/16 came to the minute with the antenna feed
+      jumping from its weak to its strong state (NAA up 7-14 dB, every rate up 10x with it).
+    * New segment: no rise in the first SEG_HOLD_MIN minutes after a hole in the minute rows (``hold``
+      "new_segment"); whatever happened to the receiver during the hole is not known.
 
     The baseline is the larger of the rolling 6 h median and the same-UTC-hour-band median of earlier days (when it
     has enough minutes): night propagation lifts the distant sferic rate by itself, so a fixed baseline would call
     every sunset a storm. While the level is above quiet the minutes are kept out of the baseline (a storm must not
-    become its own baseline: in the corpus replay the 11-06 04Z outbreak, GOES GLM 65-260 matched flashes/min for
-    15 h, fell back to "active" after 3 h without this), but only for FREEZE_H (6 h): a lasting change of the
-    background (propagation, a new antenna) is then learned.
+    become its own baseline), but only for FREEZE_H (6 h): a lasting change of the background is then learned.
 
-    Only new evidence moves the level up: the UP_HOLD count advances on a trusted minute only (an untrusted minute
-    re-checks the same stale trusted values; 4 trusted minutes followed by untrusted ones used to raise "severe").
-    When the statistic has too few trusted minutes for BLIND_HOLD minutes in a row, the level steps down one level
-    per BLIND_HOLD minutes (reason ``no_trusted_minutes``): an alert must not stand for ever on minutes nobody can
-    read any more. ``restore`` rebuilds the state from earlier minute rows (the daemon replays the files on start, so
-    a restart keeps the baseline, the hour bands and the level). ``feed`` returns an alert record when the level
-    changes, else None."""
+    Only new evidence moves the level up: the UP_HOLD count advances on a usable minute only. When the statistic has
+    too few usable minutes, or the baseline is gone after a front-end step, for BLIND_HOLD minutes in a row, the level
+    steps down one level per BLIND_HOLD minutes (reason ``no_trusted_minutes`` / ``no_baseline``): an alert must not
+    stand for ever on minutes nobody can read any more. ``restore`` rebuilds the state from earlier minute rows (the
+    daemon replays the files on start, so a restart keeps the baseline, the hour bands, the level and the last
+    front-end step; rows of ``live-1`` carry everything the new statistic needs). ``feed`` returns an alert record
+    when the level changes, else None."""
 
     def __init__(self, notifier=None):
-        self.ht: list[float] = []                 # times of trusted minutes (sorted), BAND_DAYS + 1 days
-        self.hv: list[float] = []                 # ...and their confirmed rates
-        self.recent: deque = deque(maxlen=STAT_MIN)  # (t, conf rate or None when untrusted)
+        self.ht: list[float] = []                 # times of usable minutes (sorted), BAND_DAYS + 1 days
+        self.hv: list[float] = []                 # ...and their rates
+        self.recent: deque = deque(maxlen=STAT_MIN)  # (t, rate or None when not usable)
+        self.naa: deque = deque()                 # (t, NAA dBFS, NAA dB over its neighbourhood), last STEP_REF_MIN
         self.level = 0
         self.since = None
         self.up_run = 0
         self.down_run = 0
         self.blind_run = 0
         self.last_t = None
+        self.seg_start = None                     # first minute of the current segment
+        self.step = None                          # the last front-end step: {"t", "utc", "naa_step_db"}
         self.notifier = notifier
         self.last = {}
 
@@ -503,15 +568,51 @@ class Alert:
     def _cond(self, k: int, stat: float, base: float, frac: float = 1.0) -> bool:
         return stat >= frac * UP_RATIO[k] * base and stat >= frac * UP_MIN[k]
 
+    def _naa_step(self, t: float, row: dict) -> tuple[float, float] | None:
+        """(dB, time of the first minute after it) when the NAA level of the last STEP_NOW_MIN minutes stands over
+        the STEP_REF_MIN minutes before by a front-end step (constants above), else None. Uses every row, trusted
+        or not."""
+        h = row.get("health") or {}
+        lv = h.get("naa_dbfs")
+        if lv is None:
+            return None
+        self.naa.append((t, max(float(lv), NAA_ABSENT_DBFS), h.get("naa_db")))
+        while self.naa and (self.naa[0][0] < t - STEP_REF_MIN * 60 or self.naa[0][0] > t):
+            self.naa.popleft()
+        edge = t - STEP_NOW_MIN * 60 + 1.0
+        now = [(u, x, s) for (u, x, s) in self.naa if u > edge]
+        ref = [x for (u, x, s) in self.naa if u <= edge]
+        if len(now) < STEP_NOW_MIN or len(ref) < STEP_REF_NEED:
+            return None
+        if sum(1 for _, _, s in now if s is not None and s >= STEP_SNR_DB) < 2:
+            return None
+        r = float(np.percentile(ref, STEP_REF_Q))
+        d = float(np.median([x for _, x, _ in now])) - r
+        if d < STEP_DB:
+            return None
+        return d, min(u for (u, x, _) in now if x >= r + STEP_DB / 2)   # the median is up: at least two of them are
+
     def feed(self, t: float, row: dict) -> dict | None:
         """One committed minute (``t`` its start, epoch s; ``row`` its minute record)."""
         if self.last_t is not None and t - self.last_t > STAT_MIN * 60:
             self.up_run = self.down_run = 0        # a long hole: earlier runs do not carry over it
+        if self.last_t is None or abs(t - self.last_t) > SEG_GAP_S:
+            self.seg_start = t
+            self.up_run = 0
         self.last_t = t
+        st = self._naa_step(t, row)
+        if st is not None:                         # the receiver changed: forget what was learned on the old one
+            d, t_step = st
+            self.step = {"t": t_step, "utc": iso(t_step), "naa_step_db": _r(d, 1)}
+            self.ht, self.hv = [], []
+            self.recent = deque(((u, x) for (u, x) in self.recent if u >= t_step - 1.0), maxlen=STAT_MIN)
+            self.naa = deque((u, x, s) for (u, x, s) in self.naa if u >= t_step - 1.0)
+            self.up_run = 0
         v = alert_rate(row)
         ok = v is not None
         self.recent.append((t, v))
-        frozen = self.level > 0 and self.since is not None and t - self.since < FREEZE_H * 3600
+        frozen = self.level > 0 and self.since is not None and t - self.since < FREEZE_H * 3600 \
+            and not (self.step is not None and self.step["t"] >= self.since)   # after a step everything is learned anew
         if ok and not frozen:
             i = bisect.bisect_right(self.ht, t)
             self.ht.insert(i, t)
@@ -527,21 +628,26 @@ class Alert:
             status = "too_few_trusted_minutes"
         elif base is None:
             status = "learning_baseline"
+        hold = None                                # why the level cannot rise now, if it cannot
+        if self.step is not None and base is None and t - self.step["t"] < BASE_HOURS * 3600:
+            hold = "frontend_step"
+        elif t - self.seg_start < SEG_HOLD_MIN * 60:
+            hold = "new_segment"
         old = self.level
         reason = "rate"
-        if stat is None:
+        if stat is None or hold == "frontend_step":    # nothing to read the level from
             self.up_run = self.down_run = 0
             self.blind_run += 1
             if self.level > 0 and self.blind_run >= BLIND_HOLD:
                 self.level -= 1
                 self.blind_run = 0
-                reason = "no_trusted_minutes"
+                reason = "no_trusted_minutes" if stat is None else "no_baseline"
         else:
             self.blind_run = 0
         if stat is not None and base is not None:
             nxt = self.level + 1
-            if nxt < len(LEVELS) and self._cond(nxt, stat, base):
-                if ok:                                 # only a new trusted minute is new evidence
+            if hold is None and nxt < len(LEVELS) and self._cond(nxt, stat, base):
+                if ok:                                 # only a new usable minute is new evidence
                     self.up_run += 1
                 if self.up_run >= UP_HOLD:
                     k = nxt
@@ -557,17 +663,18 @@ class Alert:
                     self.down_run = 0
             elif self.level == old:
                 self.down_run = 0
-        self.last = {"level": self.level, "name": LEVELS[self.level], "stat_conf_per_min": _r(stat, 2),
-                     "baseline_conf_per_min": _r(base, 2), "baseline_source": src,
+        self.last = {"level": self.level, "name": LEVELS[self.level], "statistic": STAT_KIND,
+                     "stat_per_min": _r(stat, 2), "baseline_per_min": _r(base, 2), "baseline_source": src,
                      "ratio": _r(stat / base, 2) if stat is not None and base else None,
-                     "trusted_recent": len(vals), "status": status,
+                     "trusted_recent": len(vals), "status": status, "hold": hold,
+                     "segment_min": int(round((t - self.seg_start) / 60.0)), "frontend_step": self.step,
                      "since": self.since}
         if self.level != old:
             self.since = t
             self.last["since"] = t
             rec = {"utc": iso(t), "t": t, "from": LEVELS[old], "to": LEVELS[self.level], "reason": reason,
-                   **{k: self.last[k] for k in ("stat_conf_per_min", "baseline_conf_per_min", "baseline_source",
-                                                "ratio", "trusted_recent")}}
+                   **{k: self.last[k] for k in ("statistic", "stat_per_min", "baseline_per_min", "baseline_source",
+                                                "ratio", "trusted_recent")}, "live": LIVE_VERSION}
             if self.notifier is not None:
                 try:
                     self.notifier(rec)
@@ -1462,6 +1569,8 @@ class Daemon:
                "conf_per_min": row["conf_per_min"], "v2_per_min": row["v2_per_min"],
                "v2_chance_per_min": row["v2_chance_per_min"], "hum_frac": row["hum_frac"],
                "gated_frac": row["gated_frac"], "comb_share": row["comb_share"], "comb_chance": row["comb_chance"],
+               "periodic_ms": row["periodic_ms"], "periodic_share": row["periodic_share"],
+               "periodic_z": row["periodic_z"],
                "trusted": row["trusted"], "untrusted_because": row["untrusted_because"],
                "health": {**r["health"], **delta, "clock_drift_ppm": _r(st.clock_drift_ppm, 3)},
                "segment": seg.id, "seg_minute": m, "lookahead_min": r["lookahead_min"],
@@ -1485,8 +1594,8 @@ class Daemon:
         a = self.alert.feed(t_min, rec)
         if a is not None:
             self._write("alerts", [a], t_min)
-            self.log(f"alert: {a['from']} -> {a['to']} at {a['utc']} (stat {a['stat_conf_per_min']}, "
-                     f"baseline {a['baseline_conf_per_min']})")
+            self.log(f"alert: {a['from']} -> {a['to']} at {a['utc']} ({a['statistic']} {a['stat_per_min']}, "
+                     f"baseline {a['baseline_per_min']})")
         self.latest_minute = rec
         self.n_minutes += 1
         self.n_events += len(evs)

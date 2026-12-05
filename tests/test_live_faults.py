@@ -107,7 +107,7 @@ def test_daemon_exits_when_its_worker_dies(tmp_path, kill_s):
 # ----------------------------------------------------------------------------- the storm level
 
 def row(v, tr=True):
-    return {"trusted": tr, "conf_per_min": v}
+    return {"trusted": tr, "v2_per_min": v, "v2_chance_per_min": 0.0}
 
 
 def test_alert_needs_new_trusted_minutes_to_rise():
@@ -154,7 +154,9 @@ def test_alert_restore_equals_a_continuous_run():
     t = T0
     for i in range(3 * 1440):
         v = float(rng.poisson(8 if (i // 600) % 3 else 400 if 200 < i % 600 < 260 else 8))
-        rows.append({"t": t, "trusted": bool(rng.random() > 0.1), "conf_per_min": v})
+        naa = -63.0 if (i // 400) % 2 else -76.0                 # the feed flips between its two states
+        rows.append({"t": t, "trusted": bool(rng.random() > 0.1), "v2_per_min": v, "v2_chance_per_min": 0.5,
+                     "health": {"naa_dbfs": naa + float(rng.normal(0, 0.3)), "naa_db": 12.0}})
         t += 60
     a = lv.Alert()
     for r in rows:
@@ -163,14 +165,17 @@ def test_alert_restore_equals_a_continuous_run():
     assert b.restore(rows[:2000] + [{"gap": True, "t": 0}]) == 2000
     for r in rows[2000:]:
         b.feed(r["t"], r)
-    assert (a.level, a.since, a.ht, a.hv, a.last) == (b.level, b.since, b.ht, b.hv, b.last)
+    assert a.step is not None and a.step["naa_step_db"] > 10
+    assert (a.level, a.since, a.ht, a.hv, a.last, a.step, a.seg_start) == \
+        (b.level, b.since, b.ht, b.hv, b.last, b.step, b.seg_start)
 
 
 def test_daemon_restores_the_level_and_writes_a_restart_gap_row(tmp_path):
     sd = tmp_path / "s"
     sd.mkdir()
     base = [{"utc": lv.iso(T0 - 7200 + 60 * i), "t": T0 - 7200 + 60 * i, "dur_s": 60.0, "trusted": True,
-             "conf_per_min": 9.0} for i in range(100)]
+             "conf_per_min": 30.0, "v2_per_min": 9.5, "v2_chance_per_min": 0.5, "engine": "v2-gate-3",
+             "live": "live-1"} for i in range(100)]                 # rows as live-1 wrote them
     (sd / "minutes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in base))
     x = (np.random.default_rng(2).standard_normal(2 * int(62500 * 25)) * 300).astype(np.int16)
     radio = rd.MockRadio(arrays=[x], speed=0, t_start=T0, settle=False)

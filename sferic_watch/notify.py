@@ -507,8 +507,9 @@ class Notifier:
             time.sleep(max(1.0, float(self.cfg["notify"].get("poll_seconds", 5.0))))
 
 
-SAMPLE = {"utc": "", "t": 0.0, "from": "quiet", "to": "severe", "reason": "rate", "stat_conf_per_min": 1419.0,
-          "baseline_conf_per_min": 80.74, "baseline_source": "hour_band", "ratio": 17.57, "trusted_recent": 5}
+SAMPLE = {"utc": "", "t": 0.0, "from": "quiet", "to": "severe", "reason": "rate", "statistic": "two_band_excess",
+          "stat_per_min": 1419.0, "baseline_per_min": 80.74, "baseline_source": "hour_band", "ratio": 17.57,
+          "trusted_recent": 5, "live": "live-2"}
 
 
 def run_test(cfg: dict) -> int:

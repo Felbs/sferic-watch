@@ -197,8 +197,6 @@ for how to run it.
 
 ### Not built yet
 
-- **Live daemon on the real radio** — built and stress-tested on the mock
-  radio (next section); not yet run against the SDR itself.
 - **Network truth** — GLM is done (above); no comparison with a ground
   lightning network yet, which would give stroke-level timing.
 - **Range / tweeks** — there is an audit (`tweek_audit.py`) of the old
@@ -224,8 +222,10 @@ storm or severe. Each stroke is written about 1-2 minutes after it
 happened. After a start or a dropout the first minute takes about 11 minutes
 to appear. Where it lost data, it writes a gap row instead of leaving a
 silent hole. It uses about 6 % of one CPU core and up to 1.7 GB of memory
-for about a second each minute. So far it has only run against recorded
-captures on a fake ("mock") radio. It has not yet run on the real SDR.
+for about a second each minute. It has run on the real radio (SDRplay
+RSPdx) as a systemd user service since 2026-11-15; what that showed is
+under *On the real radio* below. The measured tables in this section are
+still the ones from recorded captures on a fake ("mock") radio.
 
 | question | answer |
 |---|---|
@@ -245,16 +245,25 @@ python -m sferic_watch live --radio mock --mock-files ~/path/vlf_0200Z.cs16 --sp
 python tools/storm_panel.py --live          # the panel on the watcher's files
 ```
 
-A unit file is in `systemd/sferic-watch.service` (not installed; the
-comments in it say how). Read the open items under *Known, not fixed*
-before installing it: a systemd stop currently loses the last minutes.
+A unit file is in `systemd/sferic-watch.service` (nothing in this repo
+installs it; the comments in it say how). A `systemctl --user stop` flushes
+the minutes still waiting in the window before the process ends (a few
+seconds). After any stop or restart the first new minute takes about 11
+minutes to appear (warm-up), and the time in between gets a gap row.
 
 **Radio.** The recipe every corpus capture was made with: SDRplay RSPdx via
 SoapySDR, 62.5 kS/s, centre 15 kHz, Antenna C (`--antenna`), AGC off,
 IFGR 40, RFGR 0, bias-T and notches off, CS16, a 1 s settle read thrown
 away. A reader thread fills a 120 s ring buffer; overflows, timeouts, short
 reads, read errors and ring drops are counted, and the device is reopened
-with backoff (1 s ... 60 s) when it fails. Each block is stamped from the
+with backoff (1 s ... 60 s) when it fails; after a stream that delivered
+for 60 s the backoff starts again at 1 s. When a stream brings no samples
+for 60 s the watcher first writes out what it holds, then asks the driver
+to reopen, and gives up (exit 1, so systemd starts a fresh process 30 s
+later) after 3 such requests without a sample. It also gives up when one
+driver call does not return: 120 s for a read or a close, 900 s for an
+open (an open at boot has taken 254 s). The reason is in `state.json`
+(`exit_reason: radio_wedged: ...`). Each block is stamped from the
 host clock with the recorder's measured +26 ms stamp lag removed (GOES GLM
 pooled lag +25.9 ms, see below), and the host-vs-sample clock is checked on
 every read: a step or silent slip over 20 ms starts a new segment. The
@@ -290,7 +299,12 @@ gap rows `{"gap": true, t, t_end, missing_min, reason}` where no minute
 was written: radio loss, a chain error or the watcher not running), `alerts.jsonl`,
 and `state.json` (heartbeat every 5 s, written atomically). Files rotate
 at UTC midnight into `archive/` (kept 30 days); optional raw recording
-(`--raw`) stops when the disk has under 5 GB free.
+(`--raw`) stops when the disk has under 5 GB free. A write that fails (disk
+full) loses those records and nothing else: the watcher keeps running, the
+next write starts on a fresh line, and `state.json` counts it under `disk`
+(`write_errors`, `state_write_errors`, `torn_lines_cut`, `prune_warning`).
+While the disk is full `state.json` itself cannot be written, so its
+heartbeat looks old until there is room again.
 
 **Storm level.** quiet / active / storm / severe from the *trusted*,
 gated, 16-30 kHz *confirmed* rate: the 10-minute median against a baseline
@@ -379,31 +393,66 @@ Known, not fixed:
   leaves a hole of an hour and one step back in time.
 - A `--radio mock` run takes no lock, so it can write into a running watcher's state dir.
 - Segment numbers restart at 0 after a restart.
+- When the driver is asked to close a stream that has died, the SDRplay
+  library can abort the whole process (`ReleaseDevice() failed`, 4 times on
+  the real radio, see below). Nothing in Python can catch that. systemd
+  restarts the watcher 30 s later; the minutes it held are written before
+  the close is tried, but each time costs a new warm-up.
+- The archive guard below only refuses to delete *everything*. If the host
+  clock stays more than 30 days ahead over a UTC midnight, the day rotated
+  under the wrong date makes the older days look stale and they are pruned.
+  Raw recordings (`--raw`, kept 2 days) have no such guard.
+- A mock file that is deleted while the mock replays it is still retried
+  for ever (a file missing at the start now fails, see below).
 
-Open, found by the independent verifier after the repair round (not fixed
-yet; fix these before running it unattended under systemd):
-- **systemd stop loses the backlog.** systemd's default stop sends SIGTERM to
-  the whole process group, and the chain worker dies at once. The minutes
-  still waiting in the warm-up and look-ahead window are lost, and the run
-  still reports rc 0 with no error. Stopping the daemon process alone
-  (Ctrl-C, or `kill` on its pid) is fine. Fix: ignore SIGTERM in the worker,
-  or `KillMode=mixed` in the unit.
-- **The reopen wait never resets.** After a stream that ran well, the wait
-  before a reopen does not go back to 1 s. Rare, widely spaced driver errors
-  climb 1, 2, 4 ... 60 s. From the 7th one on, every hiccup costs at least
-  60 s of data.
-- **A read that never returns is never recovered.** If the USB driver
-  wedges inside a read, the watchdog asks for a reopen that never happens.
-  The daemon stays `stalled` for ever and does not exit, so systemd's
-  `Restart=on-failure` never fires.
-- **A part-written line during a run.** If the disk fills in the middle of
-  a write, a torn line stays, and the next write is glued onto it (one
-  corrupt line). This is repaired only at the next start.
-- A forward host-clock jump of more than 30 days would prune the whole
-  archive. A kill during rotation onto an existing archive file can
-  duplicate that day's rows.
-- A mock file that does not exist makes the mock retry for ever instead of
-  failing.
+The open items the independent verifier found after the repair round, and
+what became of them (checked again 2026-12-04; every one has a test in
+`tests/test_live_faults.py`, on the mock radio or a scripted fake driver,
+none of them on the real driver):
+- **systemd stop loses the backlog** — fixed twice over: the chain worker
+  ignores SIGTERM, so a signal to the whole group no longer kills it before
+  the daemon has drained it, and the unit has `KillMode=mixed`. A test
+  sends SIGTERM to the whole process group and counts the minutes.
+- **The reopen wait never resets** — it resets to 1 s after a stream that
+  delivered for 60 s; errors that come faster still climb to 60 s.
+- **A read that never returns is never recovered** — the daemon now notes
+  which driver call the reader is inside and for how long, and past the
+  limit (above) it flushes the backlog, writes `state.json` and exits 1.
+  If the reader is still inside the driver at the end, the process leaves
+  with a hard exit so that nothing can hold it. Also fixed here: the time
+  an open or a reopen backoff took used to count as "no samples", so the
+  watchdog asked for a second reopen the moment a slow stream came up.
+- **A part-written line during a run** — a failed append is cut back at
+  once; if that fails too (a full disk can refuse it), the next append
+  cuts the torn piece off first, or failing that starts with a newline so
+  the piece stays a bad line of its own. A failed `state.json` write no
+  longer leaves its temp file, failures are counted in `state.json`, and
+  temp files older than 10 minutes are removed at the next start.
+- **A kill during rotation duplicates rows** — the join onto an existing
+  archive file is written beside it and renamed (all or nothing), and a
+  day file whose rows are already at the end of the archive file is not
+  appended again.
+- **A forward clock jump of more than 30 days prunes the archive** —
+  guarded: a prune that would delete every archived day deletes nothing
+  and says so in `state.json`. See the limit above.
+- **A mock file that does not exist retries for ever** — it fails at the
+  start (exit 2).
+
+### On the real radio (RSPdx under systemd, 2026-11-15 to 2026-12-05)
+
+Not a test, a record: what the journal and the minute files of this one
+installation show.
+
+| | |
+|---|---|
+| minutes written | 12 756 (about 8.9 days of signal; the service was stopped by hand for much of the rest, 57 starts in all) |
+| gap rows | 89: 47 from the watcher not running, the rest from clock steps, ring drops, timeouts and reopens |
+| overflows reported by the driver | 0 |
+| data delay (minute end to row written) | median 67.5 s |
+| stream died ("no samples for 60 s") | 4 times. Each time the reopen request ended in the driver aborting the process (see *Known, not fixed*), and systemd restarted it 30 s later |
+| slow open | once, at boot: the driver's open took 254 s. The watchdog then asked for a needless reopen (fixed above) |
+| disk full | once (2026-12-02): one `state.json` write failed, the watcher kept running |
+| systemd stop | flushes: a stop after 25.7 minutes of run wrote all 24 whole minutes, in about 6 s |
 
 ## The panel
 

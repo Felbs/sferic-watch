@@ -18,6 +18,8 @@ Description=sferic-watch live storm watcher (VLF sferics, SDRplay RSPdx)
 Documentation=file://%h/Projects/sferic-watch/README.md
 
 [Service]
+# SIGTERM goes to the daemon only; it drains its chain worker (the minutes waiting in the gate window) and then exits.
+# (The worker ignores SIGTERM as well, so the default control-group mode would not lose them either.)
 KillMode=mixed
 Type=simple
 WorkingDirectory=%h/Projects/sferic-watch
@@ -26,6 +28,9 @@ ExecStart=%h/Projects/.venv/bin/python -m sferic_watch live --radio soapy --ante
 # SIGTERM: the daemon closes the stream, commits what it holds and flushes its files (a few s of CPU).
 KillSignal=SIGTERM
 TimeoutStopSec=120
+# Non-zero exits that should be restarted: a radio that brings no samples or a driver call that never returns
+# (exit 1, "radio_wedged" in state.json), a dead chain worker, a driver abort. 30 s gives the SDRplay service time to
+# let go of the device, and no restart loop can be faster than that.
 Restart=on-failure
 RestartSec=30
 # exit 3 = radio busy (lock held or dlayer_run.py running): do not keep retrying against the other program

@@ -57,7 +57,9 @@ minutes.jsonl  one line per committed minute: ``rate_per_min`` (gated sky rate),
                ``delay_s`` (data delay: radio clock at commit minus the minute's end), ``cpu_s``.
                Gap rows: ``{"gap": true, "t", "t_end", "missing_min", "reason", "radio"}`` just before the first
                minute after a stretch no minute covers (radio loss, a chain error, the watcher not running);
-               readers skip rows with ``gap``.
+               readers skip rows with ``gap``. With reason ``clock_steps`` also ``clock_shift_s`` /
+               ``clock_shift_kind`` (the last confirmed jump, ``radio`` module doc): after a large host clock
+               jump the hole in the minute times is that jump, not lost signal.
 alerts.jsonl   one line per storm-level change (``Alert``).
 state.json     status, heartbeat, uptime, radio stats, the last minute (``last_minute``), the alert level, disk;
                written atomically (temp file + rename) every few seconds.
@@ -123,6 +125,9 @@ HEARTBEAT_S = 5.0
 STALL_S = 15.0                # no block for this long: state "stalled"
 RESTART_S = 60.0              # ...this long: ask the radio to reopen
 MAX_DEAD_RESTARTS = 3         # reopen requests with no block in between before exiting non-zero
+SEND_MIN = 65536              # samples per message to the worker: the driver's short reads (about 8190) are joined
+QUEUE_S = 900.0               # the worker's input queue holds this much signal (messages of SEND_MIN samples)
+QUEUE_MSGS = int(QUEUE_S * FS / SEND_MIN)
 FLUSH_WAIT_S = 60.0           # before a reopen request: wait this long at most for the worker to commit the backlog
 TMP_STALE_S = 600.0           # a temp file of an atomic write older than this is a leftover (removed on start)
 WORKER_STUCK_S = 300.0        # the worker took no message for this long (queue full): it is hung, kill it
@@ -239,6 +244,9 @@ class Chain:
         self.next_cache = 0
         self.next_commit = 0
         self.ended = False
+        self.memo = True                          # reuse the gate run of the previous commit when the window is the same
+        self._gate_memo = None                    # ((w0, w1), ev, info, trains, flags)
+        self.gate_runs = 0
 
     # -- helpers
     def _iq(self, a: int, b: int) -> np.ndarray:
@@ -293,22 +301,32 @@ class Chain:
         w0, w1 = self.window(c, min(self.cache), last)
         mins = range(w0, w1 + 1)
         off = w0 * N / fs
-        P = np.concatenate([self.cache[m]["p"] for m in mins])
-        PC = np.concatenate([self.cache[m]["pc"] for m in mins])
-        flags = []
-        for m in mins:
-            for b in self.cache[m]["flags"]:
-                b = copy.deepcopy(b)
-                b["t0_s"] -= off
-                flags.append(b)
-        edges = np.concatenate([self.cache[m]["edges"] for m in mins]) - off
-        secs = len(P) / fs
+        secs = len(mins) * N / fs
         h0 = max(w0, c - 1)                                   # 16-30 kHz peaks: c-1 .. window end is enough
-        hi_t = rp.hi_band_peaks(PC[(h0 - w0) * N:], fs) + (h0 - w0) * N / fs
-        live = []
-        with rp.keep_trains(live):
-            ev, info = pl.run(None, fs, flags=flags, powers=(P, PC), edges=edges)
-        del P, PC
+        hi_t = rp.hi_band_peaks(np.concatenate([self.cache[m]["pc"] for m in range(h0, w1 + 1)]), fs) \
+            + (h0 - w0) * N / fs
+        if self.memo and self._gate_memo is not None and self._gate_memo[0] == (w0, w1):
+            # the same minutes as the last commit (the first minutes of a segment under warm-up, and its last
+            # ones): the gate and detector would run again on the very same input and give the very same events.
+            # Ten such reruns in a row after every start or gap took 200-450 s of CPU on buzz-heavy nights, longer
+            # than the buffers hold: ring drops, a new segment, the next warm-up, round and round (2026-11-27)
+            _, ev, info, live, flags = self._gate_memo
+        else:
+            P = np.concatenate([self.cache[m]["p"] for m in mins])
+            PC = np.concatenate([self.cache[m]["pc"] for m in mins])
+            flags = []
+            for m in mins:
+                for b in self.cache[m]["flags"]:
+                    b = copy.deepcopy(b)
+                    b["t0_s"] -= off
+                    flags.append(b)
+            edges = np.concatenate([self.cache[m]["edges"] for m in mins]) - off
+            live = []
+            with rp.keep_trains(live):
+                ev, info = pl.run(None, fs, flags=flags, powers=(P, PC), edges=edges)
+            self.gate_runs += 1
+            del P, PC
+            self._gate_memo = ((w0, w1), ev, info, live, flags) if self.memo else None
         coinc = rp.coincident(ev["t_peak"], hi_t)
         rej = rp.reject_intervals(live, secs)
         t0, t1 = (c - w0) * N / fs, (c - w0 + 1) * N / fs
@@ -1168,7 +1186,7 @@ def _quiet_queue(ctx, maxsize: int = 0):
 
 
 class ProcessWorker:
-    def __init__(self, chain_kw, maxsize: int = 400):
+    def __init__(self, chain_kw, maxsize: int = QUEUE_MSGS):
         ctx = mp.get_context("spawn")
         self.inq, self.outq = _quiet_queue(ctx, maxsize), _quiet_queue(ctx)
         self.proc = ctx.Process(target=_worker_main, args=(self.inq, self.outq, chain_kw, os.getpid()),
@@ -1276,6 +1294,9 @@ class Daemon:
         self.state_write_errors = 0
         self.last_state_write_error = None
         self.restarts_without_block = 0
+        self._pend: list[np.ndarray] = []         # short blocks of the open segment, not yet sent to the worker
+        self._pend_n = 0
+        self._clock_seen = 0
         self.worker_hung = False
         self._chain_error_gap = False
         self._write_gap = False
@@ -1302,8 +1323,22 @@ class Daemon:
 
     def _end_segment(self) -> None:
         if self.seg is not None:
+            self._send_data(self.seg.id, flush=True)
             self._send(("end", self.seg.id))
             self.seg = None
+        self._pend, self._pend_n = [], 0
+
+    def _send_data(self, sid: int, iq: np.ndarray | None = None, flush: bool = False) -> None:
+        """Samples for the worker, joined into messages of at least SEND_MIN samples. The worker's queue is sized
+        in messages; with the SDRplay's reads of about 8190 samples its 400 messages held 52 s of signal instead
+        of the 7 minutes meant, so a worker busy for 3 minutes overran the ring."""
+        if iq is not None:
+            self._pend.append(iq)
+            self._pend_n += len(iq) // 2
+        if self._pend and (flush or self._pend_n >= SEND_MIN):
+            data = self._pend[0] if len(self._pend) == 1 else np.concatenate(self._pend)
+            self._pend, self._pend_n = [], 0
+            self._send(("data", sid, data))
 
     def _send(self, msg) -> None:
         """Hand a message to the worker. A full queue waits while the worker drains it (results are taken and the
@@ -1384,7 +1419,7 @@ class Daemon:
                     self.log(f"raw recording stopped: {e}")
                     break
                 pos += take
-        self._send(("data", seg.id, iq))
+        self._send_data(seg.id, iq)
 
     # -- results
     def _drain(self, timeout=None) -> None:
@@ -1408,6 +1443,7 @@ class Daemon:
                 self.segs.pop(msg[1], None)
                 if self.seg is not None and self.seg.id == msg[1]:
                     self.seg = None                          # the next block starts a new segment
+                    self._pend, self._pend_n = [], 0
             elif kind == "stopped":
                 self._worker_stopped = True
 
@@ -1477,9 +1513,16 @@ class Daemon:
         if self_first:
             reasons.append("watcher_not_running")
         self.n_gaps += 1
-        return {"gap": True, "utc": iso(prev), "t": round(prev, 6), "t_end": round(t_min, 6),
-                "dur_s": _r(t_min - prev, 3), "missing_min": _r((t_min - prev) / 60.0, 2),
-                "reason": reasons or ["unknown"], "radio": delta, "live": LIVE_VERSION}
+        row = {"gap": True, "utc": iso(prev), "t": round(prev, 6), "t_end": round(t_min, 6),
+               "dur_s": _r(t_min - prev, 3), "missing_min": _r((t_min - prev) / 60.0, 2),
+               "reason": reasons or ["unknown"], "radio": delta, "live": LIVE_VERSION}
+        st = self.radio.stats
+        if delta.get("clock_steps", 0) > 0 and st.last_clock_shift_ms is not None:
+            # how far the host clock (or the stream) jumped: after a large jump the hole in the minute times is
+            # this jump, not lost signal
+            row["clock_shift_s"] = _r(st.last_clock_shift_ms / 1e3, 3)
+            row["clock_shift_kind"] = st.last_clock_shift_kind
+        return row
 
     def _write(self, name: str, recs: list[dict], t: float) -> bool:
         """Append to an output file; a failed write (disk full, I/O error) is counted, logged and shown in
@@ -1626,6 +1669,13 @@ class Daemon:
                             self.radio.restart()
                             restarted_at = time.time()
                             self.restarts_without_block += 1
+                st = self.radio.stats
+                if st.clock_steps != self._clock_seen:       # say what it was: the journal had no way to tell
+                    self._clock_seen = st.clock_steps
+                    if st.last_clock_shift_ms is not None:
+                        kept = abs(st.last_clock_shift_ms) <= rd.ABSORB_MAX_S * 1e3
+                        self.log(f"clock shift {st.last_clock_shift_ms:+.1f} ms ({st.last_clock_shift_kind}): "
+                                 f"{'time line re-anchored, segment kept' if kept else 'new segment'}")
                 self._drain()
                 self._heartbeat()
         except Exception as e:

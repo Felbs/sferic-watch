@@ -22,12 +22,29 @@ After the anchor the time of every later sample is anchor + samples / fs (the sa
 MSK transmitters is about -0.7 ppm, i.e. 2.5 ms per hour).
 
 The host clock is still checked on every read: ``lag`` = host time when a read returns minus the sample-clock
-time of its last sample. Its minimum over 16 reads is steady (buffering only adds); the first such minimum after an
-open is kept as the steady lag. A sudden change of that minimum by more than ``SLIP_S`` (20 ms) between two 16-read
-windows is a host clock step or a silent sample slip (dropped or duplicated samples): ``clock_steps`` counts it and
-the next block starts a new segment (``gap_before``) with a new anchor. It is seen 16-32 reads (about 17-34 s at
-65536 samples a read) after it happened; blocks in between keep the old time line. A slow walk past SLIP_S (sample
-clock drift against NTP) re-anchors without a gap (``reanchored``). ``clock_drift_ppm`` is the slope of that
+time of its last sample. Its minimum over a window is steady (buffering only adds); the first such minimum after an
+open is kept as the steady lag. A window is at least ``LAG_WIN`` (16) reads AND ``LAG_WIN_S`` (10 s) of samples: the
+SDRplay driver hands out about 8190 samples a read, so 16 reads were only 2 s, and a reader thread that ran late for
+2 s (a loaded box, the unit's CPU quota) moved the minimum.
+
+A sudden change of that minimum by more than ``SLIP_S`` (20 ms) between two windows is one of three things, and
+the samples themselves are continuous in two of them:
+  * the reader was late for a while (lag up, then back): nothing happened to the samples or the clock. The change
+    must therefore still be there in the NEXT window before anything is done; one that went away is counted in
+    ``lag_spikes`` and ignored. On the real radio this was the usual case (2026-11-16 ... 12-01: 26 "clock step"
+    gaps, 25 of them with no host clock step in the journal).
+  * the host clock stepped: lag against the host clock moved, lag against the monotonic clock did not
+    (``last_clock_shift_kind`` "host_clock").
+  * samples were dropped or repeated without an error code, or the reader stays late: both lags moved ("stream").
+A confirmed change is counted in ``clock_steps`` and its size kept in ``last_clock_shift_ms``. Up to
+``ABSORB_MAX_S`` (0.5 s) it is absorbed: the time line is re-anchored by the change and the segment goes on
+(``reanchored`` block, ``clock_absorbed``), because cutting the segment cost 1-4 minutes of data and a new warm-up
+every time, for a stream with at most half a second wrong in it. After a "stream" change the samples have a splice
+of that size at an unknown place in the last two windows (lost, or repeated: an event in a repeated piece is there
+twice); times before the re-anchor keep the old line. A larger change starts a new segment (``gap_before``) with a
+new anchor, as before: systemd-timesyncd steps the clock only for an offset over 0.4 s, so a real host step lands
+here. It is seen two windows (20-70 s) after it happened; blocks in between keep the old time line. A slow walk
+past SLIP_S (sample clock drift against NTP) re-anchors without a gap (``reanchored``). ``clock_drift_ppm`` is the slope of that
 minimum against time (host clock vs sample clock, i.e. NTP vs the radio's crystal), None until 10 minutes have been
 read on one anchor. Slips smaller than 20 ms (about 1250 samples) are NOT detectable this way; they shift later
 event times by the slip.
@@ -90,7 +107,10 @@ STAMP_OFFSET_S = 0.026        # sample 0 is this much older than the host stamp 
 SLIP_S = 0.020                # host-vs-sample clock change that counts as a step / slip
 REFINE_MAX_S = 0.25           # a gap anchor (one read) is late by that read's jitter; refined by up to this much
 TIMEOUT_LOSS_S = 0.1          # after a timeout, a read this much later than the steady lag means samples were lost
-LAG_WIN = 16                  # reads per lag-minimum window
+LAG_WIN = 16                  # reads per lag-minimum window, at least...
+LAG_WIN_S = 10.0              # ...and at least this much signal (short reads: 16 reads are only 2 s on the SDRplay)
+ABSORB_MAX_S = 0.5            # a confirmed lag change up to this re-anchors and keeps the segment; larger: a gap
+PENDING_MAX = 3               # a lag change still moving after this many windows is taken as it is
 DRIFT_MIN_S = 600.0           # clock drift slope reported after this much anchored time
 RING_S = 120.0                # ring buffer capacity, seconds of signal
 BACKOFF_S = (1, 2, 4, 8, 16, 32, 60)
@@ -134,6 +154,10 @@ class RadioStats:
     ring_drops: int = 0
     ring_dropped_samples: int = 0
     clock_steps: int = 0
+    clock_absorbed: int = 0       # ...of which the segment was kept (re-anchored, see the module doc)
+    lag_spikes: int = 0           # lag changes that were gone one window later (the reader ran late): ignored
+    last_clock_shift_ms: float | None = None
+    last_clock_shift_kind: str | None = None      # "host_clock" or "stream"
     reanchors: int = 0
     anchor_refines: int = 0
     restarts: int = 0
@@ -150,7 +174,7 @@ class RadioStats:
 
     def as_dict(self) -> dict:
         d = asdict(self)
-        for k in ("lag_min_ms", "clock_drift_ppm"):
+        for k in ("lag_min_ms", "clock_drift_ppm", "last_clock_shift_ms"):
             if d[k] is not None:
                 d[k] = round(d[k], 3)
         return d
@@ -181,6 +205,11 @@ class RadioSource:
         self._anchor_t = 0.0
         self._anchor_n = 0                # samples since the anchor
         self._lags: list[float] = []
+        self._mlags: list[float] = []              # the same against the monotonic clock (tells a host step apart)
+        self._win_n = 0                            # samples in the current lag window
+        self._total_n = 0                          # samples delivered since the stream came up
+        self._mono_prev: float | None = None
+        self._pending: tuple[float, int] | None = None   # (lag minimum that changed, windows it has been waiting)
         self._lag_ref: float | None = None
         self._lag_prev: float | None = None
         self._drift_t0: tuple[float, float] | None = None
@@ -196,6 +225,10 @@ class RadioSource:
     # ------------------------------------------------------------------ to override
     def now(self) -> float:
         return time.time()
+
+    def mono(self) -> float:
+        """A clock that host clock steps do not move (seconds, any origin)."""
+        return time.monotonic()
 
     def _open(self) -> None:
         raise NotImplementedError
@@ -290,14 +323,16 @@ class RadioSource:
         self._need_anchor = True
         self._gap = True
 
-    def _check_clock(self, t_ret: float) -> None:
-        """Host-vs-sample clock check after a read (see the module doc)."""
+    def _check_clock(self, t_ret: float, m_ret: float, r: int) -> None:
+        """Host-vs-sample clock check after a read of r samples (see the module doc)."""
         lag = t_ret - (self._anchor_t + self._anchor_n / self.fs)
         self._lags.append(lag)
-        if len(self._lags) < LAG_WIN:
+        self._mlags.append(m_ret - self._total_n / self.fs)
+        self._win_n += r
+        if len(self._lags) < LAG_WIN or self._win_n < LAG_WIN_S * self.fs:
             return
-        m = min(self._lags)
-        self._lags = []
+        m, mm = min(self._lags), min(self._mlags)
+        self._lags, self._mlags, self._win_n = [], [], 0
         self.stats.lag_min_ms = m * 1e3
         if self._lag_ref is None:
             if self._refine and self._lag_steady is not None:
@@ -315,12 +350,35 @@ class RadioSource:
                 self._lag_steady = m
             if self._drift_t0 is None:
                 self._drift_t0 = (t_ret, m)
+            self._mono_prev = mm
             return
-        if abs(m - self._lag_prev) > SLIP_S:                 # sudden: host clock step or silent sample slip
+        if abs(m - self._lag_prev) > SLIP_S:                 # sudden: late reader, host clock step or sample slip
+            if self._pending is None:
+                self._pending = (m, 1)                        # act only if the next window still shows it
+                return
+            pm, k = self._pending
+            if abs(m - pm) > SLIP_S / 2 and k < PENDING_MAX:
+                self._pending = (m, k + 1)                    # still moving: look again
+                return
+            self._pending = None
+            shift = m - self._lag_prev
+            host = self._mono_prev is not None and abs(mm - self._mono_prev) <= SLIP_S / 2
             self.stats.clock_steps += 1
-            self._mark_gap()
+            self.stats.last_clock_shift_ms = shift * 1e3
+            self.stats.last_clock_shift_kind = "host_clock" if host else "stream"
+            if abs(shift) <= ABSORB_MAX_S:                    # small: move the time line, keep the segment
+                self.stats.clock_absorbed += 1
+                self._walk_shift = m - (self._lag_steady if self._lag_steady is not None else self._lag_ref)
+                self._mono_prev = mm
+                self._need_anchor = True
+            else:
+                self._mark_gap()
             return
+        if self._pending is not None:                         # it went away: the reader was late for a window
+            self._pending = None
+            self.stats.lag_spikes += 1
         self._lag_prev = m
+        self._mono_prev = mm
         if self._drift_t0 is not None and t_ret - self._drift_t0[0] >= DRIFT_MIN_S:
             self.stats.clock_drift_ppm = (m - self._drift_t0[1]) / (t_ret - self._drift_t0[0]) * 1e6
         if abs(m - self._lag_ref) > SLIP_S:                   # slow walk: re-anchor, samples stay continuous
@@ -342,6 +400,7 @@ class RadioSource:
                 got += r
         self._mark_gap()
         self._lag_steady = None                       # a new open may buffer differently
+        self._total_n, self._mono_prev = 0, None
         self._drift_t0 = None
         self._verify = False
         self.stats.state = "streaming"
@@ -351,6 +410,7 @@ class RadioSource:
             t_call = self.now()
             r = self._driver("read", self._read, buf)
             t_ret = self.now()
+            m_ret = self.mono()
             if r > 0:
                 if self._verify and not self._need_anchor:
                     lag = t_ret - (self._anchor_t + (self._anchor_n + r) / self.fs)
@@ -376,6 +436,7 @@ class RadioSource:
                         self._refine = False
                     self._anchor_n = 0
                     self._lags, self._lag_ref, self._lag_prev = [], None, None
+                    self._mlags, self._win_n, self._pending = [], 0, None
                     if gap:
                         self._drift_t0 = None
                     self._need_anchor, self._gap = False, False
@@ -386,6 +447,7 @@ class RadioSource:
                     shift, self._shift_out = self._shift_out, 0.0
                 t0 = self._anchor_t + self._anchor_n / self.fs
                 self._anchor_n += r
+                self._total_n += r
                 if r < self.chunk:
                     self.stats.short_reads += 1
                 self.stats.blocks += 1
@@ -394,7 +456,7 @@ class RadioSource:
                 self._put(Block(self._seq, t0, buf[:2 * r].copy(), self.fs, gap_before=gap, reanchored=re,
                                 anchor_shift_s=shift, counters=self.stats.counters()))
                 self._seq += 1
-                self._check_clock(t_ret)
+                self._check_clock(t_ret, m_ret, r)
             elif r == RET_OVERFLOW:
                 self.stats.overflows += 1
                 self._mark_gap()
@@ -599,6 +661,9 @@ class MockRadio(RadioSource):
 
     def now(self) -> float:
         return self.t_start + self._emitted / self.fs + STAMP_OFFSET_S + self._clock_off + self._jit
+
+    def mono(self) -> float:
+        return self._emitted / self.fs + self._jit        # the virtual clock without the injected host steps
 
     def _pace(self) -> None:
         if self.speed <= 0:

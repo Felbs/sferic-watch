@@ -140,6 +140,29 @@ def test_warmup_waits_for_a_full_window_then_runs_at_the_stated_latency(scene, f
         assert a["row"] == b["row"]
 
 
+def test_gate_is_not_rerun_on_an_unchanged_window(scene):
+    """Under warm-up the first W commits of a segment (and its last ones) all gate the same W minutes. The gate ran
+    once per commit on the very same input; on buzz-heavy nights that burst (10 runs of 20-45 s) took longer than
+    the buffers hold. The run is now kept for as long as the window does not change; the results are the same."""
+    iq, _ = scene
+    out = {}
+    for memo in (True, False):
+        ch = lv.Chain(minute_s=10.0, history_min=2, lookahead_min=1)     # W = 4 of the scene's 6 minutes
+        ch.memo = memo
+        res = []
+        for k in range(0, len(iq), 2 * 65536):
+            res += ch.push(iq[k:k + 2 * 65536])
+        out[memo] = (res + ch.end(), ch.gate_runs)
+    (a, runs_a), (b, runs_b) = out[True], out[False]
+    assert [r["minute"] for r in a] == list(range(6)) and runs_b == 6
+    assert runs_a == 3                                      # windows 0-3 (minutes 0, 1, 2), 1-4 (3), 2-5 (4, 5)
+    assert sum(len(r["events"]["t_start"]) for r in a) > 100
+    for ra, rb in zip(a, b):
+        assert ra["row"] == rb["row"] and ra["window_min"] == rb["window_min"]
+        for k in ra["events"]:
+            assert np.array_equal(ra["events"][k], rb["events"][k]), k
+
+
 def test_dead_or_clipped_front_end_is_never_trusted():
     """All-zero input, a stuck full-scale value and clipped noise gave trusted rate-0 (or noise-stroke) minutes."""
     fs, n = FS, int(MIN_S * FS)

@@ -77,8 +77,6 @@ def test_settle_read_is_thrown_away(sig):
     (dict(kind="stall", at_s=5, dur_s=2), "overflows"),
     (dict(kind="timeout", at_s=5, dur_s=1.5), "timeout_gaps"),
     (dict(kind="vanish", at_s=5, dur_s=3), "read_errors"),
-    (dict(kind="drop", at_s=5, n=3000), "clock_steps"),
-    (dict(kind="dup", at_s=5, n=3000), "clock_steps"),
 ])
 def test_faults_start_a_new_segment_with_true_time(sig, fault, counter):
     r = mock(sig, faults=[fault], settle=False)
@@ -118,9 +116,49 @@ def test_small_slip_is_undetectable_and_documented(sig):
 def test_host_clock_step_is_a_gap_and_follows_the_host_clock(sig):
     r = mock(sig, faults=[dict(kind="clock", at_s=5, dur_s=4.0)], settle=False)
     bl = drain(r)
-    assert r.stats.clock_steps == 1
+    assert r.stats.clock_steps == 1 and r.stats.clock_absorbed == 0
+    assert r.stats.last_clock_shift_ms == pytest.approx(4000.0, abs=1e-3)
+    assert r.stats.last_clock_shift_kind == "host_clock"
     g = [b for b in bl if b.gap_before][1]
     assert g.t0 - true_t0(g) == pytest.approx(4.0, abs=1e-6)   # the host clock is the time reference
+
+
+@pytest.mark.parametrize("fault, shift, kind", [
+    (dict(kind="drop", at_s=12, n=3000), 3000 / FS, "stream"),        # 48 ms of samples lost without an error code
+    (dict(kind="dup", at_s=12, n=3000), -3000 / FS, "stream"),
+    (dict(kind="clock", at_s=12, dur_s=0.3), 0.3, "host_clock"),       # the host clock stepped, the samples are whole
+    (dict(kind="clock", at_s=12, dur_s=-0.3), -0.3, "host_clock"),
+])
+def test_small_clock_shift_is_absorbed_and_the_segment_kept(fault, shift, kind):
+    """A lag change of up to ABSORB_MAX_S used to start a new segment (1-4 minutes lost and a new warm-up each
+    time). It now re-anchors the time line by the change and the stream goes on."""
+    sig = coded(60.0)
+    r = mock(sig, faults=[fault], settle=False)
+    bl = drain(r)
+    assert [b.gap_before for b in bl].count(True) == 1 and bl[0].gap_before      # one segment
+    assert r.stats.clock_steps == 1 == r.stats.clock_absorbed
+    assert r.stats.last_clock_shift_ms == pytest.approx(shift * 1e3, abs=1e-3)
+    assert r.stats.last_clock_shift_kind == kind
+    i = [k for k, b in enumerate(bl) if b.reanchored]
+    assert len(i) == 1 and 29.0 <= bl[i[0]].t0 - T0 <= 42.0   # confirmed in the window after the one that saw it
+    host = fault["dur_s"] if fault["kind"] == "clock" else 0.0
+    after = np.array([b.t0 - true_t0(b) for b in bl[i[0]:]])
+    assert np.abs(after - host).max() < 1e-6              # the time line is right again (and follows the host clock)
+    if kind == "host_clock":                              # no sample lost or repeated
+        assert np.array_equal(np.concatenate([b.iq for b in bl]), sig)
+
+
+@pytest.mark.parametrize("up_s, down_s, spikes", [(12.0, 15.0, 0), (9.9, 20.1, 1)])
+def test_a_reader_that_runs_late_for_a_while_is_not_a_clock_step(sig, up_s, down_s, spikes):
+    """Lag up by 50 ms and back (a loaded box): nothing happened to the samples. 3 s of it do not move the minimum
+    of a 10 s window at all (a window used to be 16 reads, 1 s here and 2 s on the SDRplay); a whole window of it is
+    seen, waited on for one more window and dropped when the lag is back (``lag_spikes``)."""
+    r = mock(sig, faults=[dict(kind="clock", at_s=up_s, dur_s=0.05), dict(kind="clock", at_s=down_s, dur_s=-0.05)],
+             settle=False)
+    bl = drain(r)
+    assert r.stats.clock_steps == 0 and r.stats.reanchors == 0 and r.stats.lag_spikes == spikes
+    assert [b.gap_before for b in bl].count(True) == 1 and not any(b.reanchored for b in bl)
+    assert np.array_equal(np.concatenate([b.iq for b in bl]), sig)
 
 
 def test_ring_drops_oldest_and_marks_gap(sig):

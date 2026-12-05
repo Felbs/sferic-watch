@@ -264,7 +264,8 @@ def test_slow_walk_reanchor_keeps_the_drift_estimate(monkeypatch):
     # the time line follows the host clock within the 20 ms re-anchor band
     last = bl[-1]
     host_lead = sum(f["dur_s"] for f in faults if f["at_s"] <= 60.0)
-    assert abs(last.t0 - true_t0(last, T0) - host_lead) < rd.SLIP_S + 0.002
+    # (plus what it walks during one 10 s lag window at this unreal 1000 ppm)
+    assert abs(last.t0 - true_t0(last, T0) - host_lead) < rd.SLIP_S + 0.010 + 0.002
 
 
 def test_stop_reports_a_reader_that_does_not_stop():
@@ -770,3 +771,114 @@ def test_far_forward_clock_jump_does_not_prune_the_whole_archive(tmp_path):
     st.append("minutes", [{"utc": lv.iso(T0 + 3 * day), "x": 3}], T0 + 3 * day)        # ...and comes back
     assert st.prune_warning is None                         # normal pruning goes on (nothing is older than 3 days)
     assert "minutes-20261114.jsonl" in os.listdir(tmp_path / "archive")
+
+
+# ----------------------------------------------------------------------------- clock shifts and ring drops on the real radio
+
+def test_daemon_keeps_its_segment_through_a_small_clock_shift(tmp_path):
+    """26 gaps on the real radio had the reason clock_steps, each a new segment and a new warm-up. A confirmed shift
+    of up to ABSORB_MAX_S now leaves one segment, no gap row, and minute times that follow the re-anchored line."""
+    x = (np.random.default_rng(4).standard_normal(2 * int(62500 * 72)) * 300).astype(np.int16)
+    radio = rd.MockRadio(arrays=[x], speed=0, t_start=T0, settle=False, chunk=8192,
+                         faults=[dict(kind="clock", at_s=12.0, dur_s=0.3)])
+    logs = []
+    d = lv.Daemon(radio, lv.Store(str(tmp_path / "s")), align="start", minute_s=10.0, inline=True, history_min=1,
+                  lookahead_min=0, log=logs.append, restore=False)
+    assert d.run() == 0
+    rows = _rows(tmp_path / "s")
+    assert radio.stats.clock_steps == 1 == radio.stats.clock_absorbed
+    assert d.n_segments == 1 and not any(r.get("gap") for r in rows) and len(rows) == 7
+    t = [r["t"] - T0 for r in rows]
+    assert t[:5] == pytest.approx([0.0, 10.0, 20.0, 30.0, 40.0], abs=1e-6)   # before the re-anchor: the old line
+    assert t[5:] == pytest.approx([50.3, 60.3], abs=1e-6)               # after it: the host clock's new time
+    assert sum(r["health"]["clock_steps"] for r in rows) == 1           # the minute it happened in says so
+    assert any("clock shift +300.0 ms (host_clock)" in m and "segment kept" in m for m in logs), logs
+
+
+def test_gap_row_after_a_large_clock_jump_says_how_far_the_clock_jumped(tmp_path):
+    x = (np.random.default_rng(4).standard_normal(2 * int(62500 * 62)) * 300).astype(np.int16)
+    radio = rd.MockRadio(arrays=[x], speed=0, t_start=T0, settle=False, chunk=8192,
+                         faults=[dict(kind="clock", at_s=5.0, dur_s=3600.0)])
+    d = lv.Daemon(radio, lv.Store(str(tmp_path / "s")), align="start", minute_s=10.0, inline=True, history_min=1,
+                  lookahead_min=0, log=lambda m: None, restore=False)
+    assert d.run() == 0
+    gaps = [r for r in _rows(tmp_path / "s") if r.get("gap")]
+    assert len(gaps) == 1 and "clock_steps" in gaps[0]["reason"]
+    assert gaps[0]["clock_shift_s"] == pytest.approx(3600.0) and gaps[0]["clock_shift_kind"] == "host_clock"
+    assert gaps[0]["dur_s"] == pytest.approx(3600.0, abs=20.0)          # the hole is the jump, not lost signal
+
+
+class _Recorder:
+    """Stands in for the chain worker: keeps what it is sent."""
+    def __init__(self):
+        self.msgs, self.out = [], []
+
+    def put(self, msg, timeout=None):
+        self.msgs.append(msg)
+        if msg[0] == "end":
+            self.out.append(("ended", msg[1]))
+        if msg[0] == "stop":
+            self.out.append(("stopped",))
+
+    def get(self, timeout=None):
+        if not self.out:
+            raise lv.queue.Empty
+        return self.out.pop(0)
+
+    def alive(self):
+        return True
+
+    def close(self):
+        pass
+
+
+def test_short_reads_are_joined_before_they_go_to_the_worker(tmp_path, monkeypatch):
+    """The SDRplay hands out about 8190 samples a read. One queue message per read made the worker's 400-message
+    queue 52 s deep instead of 7 minutes."""
+    x = (np.random.default_rng(6).standard_normal(2 * 300000) * 300).astype(np.int16)
+    radio = rd.MockRadio(arrays=[x], speed=0, t_start=T0, settle=False, chunk=8190)
+    rec = _Recorder()
+    monkeypatch.setattr(lv, "ProcessWorker", lambda kw: rec)
+    d = lv.Daemon(radio, lv.Store(str(tmp_path / "s")), align="start", minute_s=10.0, log=lambda m: None,
+                  restore=False)
+    assert d.run() == 0
+    data = [m[2] for m in rec.msgs if m[0] == "data"]
+    assert [m[0] for m in rec.msgs if m[0] != "data"] == ["start", "end", "stop"]
+    assert np.array_equal(np.concatenate(data), x)                      # every sample, in order
+    assert all(len(a) // 2 >= lv.SEND_MIN for a in data[:-1]) and len(data) == 300000 // (8 * 8190) + 1
+    assert lv.QUEUE_MSGS * lv.SEND_MIN / FS >= 600                      # the queue holds 10 minutes or more
+
+
+class _BusyWorker(_Recorder):
+    """A worker that takes nothing for ``busy_s`` after its first data message (a long commit burst) behind a
+    bounded queue, like the real one."""
+    busy_s = 4.0
+
+    def __init__(self, maxsize):
+        super().__init__()
+        self.maxsize, self.t_busy, self.held = maxsize, None, 0
+
+    def put(self, msg, timeout=None):
+        if msg[0] == "data":
+            if self.t_busy is None:
+                self.t_busy = time.monotonic()
+            if time.monotonic() - self.t_busy < self.busy_s:
+                if self.held >= self.maxsize:
+                    time.sleep(min(timeout or 0.05, 0.05))
+                    raise lv.queue.Full
+                self.held += 1
+        super().put(("data", msg[1], None) if msg[0] == "data" else msg)
+
+
+def test_a_worker_busy_for_minutes_does_not_overrun_the_ring(tmp_path, monkeypatch):
+    """Paced mock at 50x with SDRplay-sized reads; the worker takes nothing for 4 s of wall time = 200 s of signal
+    (a commit burst on a buzz-heavy night took 200-450 s). The old queue (400 reads = 52 s) plus the 120 s ring
+    overflowed: ring drops, a gap, a new warm-up, and the same again 12 minutes later."""
+    x = (np.random.default_rng(6).standard_normal(2 * 62500 * 20) * 300).astype(np.int16)
+    radio = rd.MockRadio(arrays=[x], speed=50.0, loop=True, t_start=T0, settle=False, chunk=8190)
+    monkeypatch.setattr(lv, "ProcessWorker", lambda kw: _BusyWorker(getattr(lv, "QUEUE_MSGS", 400)))
+    d = lv.Daemon(radio, lv.Store(str(tmp_path / "s")), align="start", minute_s=10.0, log=lambda m: None,
+                  restore=False, duration_s=7.0)
+    assert d.run() == 0
+    assert radio.stats.samples > 250 * FS                               # the stream kept coming all the while
+    assert radio.stats.ring_drops == 0 and d.n_segments == 1

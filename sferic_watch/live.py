@@ -123,6 +123,8 @@ HEARTBEAT_S = 5.0
 STALL_S = 15.0                # no block for this long: state "stalled"
 RESTART_S = 60.0              # ...this long: ask the radio to reopen
 MAX_DEAD_RESTARTS = 3         # reopen requests with no block in between before exiting non-zero
+FLUSH_WAIT_S = 60.0           # before a reopen request: wait this long at most for the worker to commit the backlog
+TMP_STALE_S = 600.0           # a temp file of an atomic write older than this is a leftover (removed on start)
 WORKER_STUCK_S = 300.0        # the worker took no message for this long (queue full): it is hung, kill it
 FOREIGN_CHECK_S = 10.0        # soapy: look for a dlayer_run.py started after us this often (then yield, exit 3)
 KEEP_DAYS = 30
@@ -169,12 +171,45 @@ def frontend_faults(h: dict, n_samples: int) -> list[str]:
 def atomic_write_json(path: str, doc: dict) -> None:
     """Write JSON through a temp file and an atomic rename, so a reader never sees half a file."""
     tmp = f"{path}.tmp{os.getpid()}"
-    with open(tmp, "w") as f:
-        json.dump(doc, f, indent=1, allow_nan=False)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w") as f:
+            json.dump(doc, f, indent=1, allow_nan=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:                         # disk full, I/O error: do not leave the temp file behind
+        _unlink_quiet(tmp)
+        raise
+
+
+def _unlink_quiet(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _cut_torn_tail(f) -> int:
+    """Cut a file open in "rb+" back to the end of its last complete line. Returns the bytes removed (0 when it
+    already ends with a newline or is empty)."""
+    size = f.seek(0, 2)
+    if size == 0:
+        return 0
+    f.seek(size - 1)
+    if f.read(1) == b"\n":
+        return 0
+    pos = size
+    while pos > 0:
+        k = max(0, pos - 65536)
+        f.seek(k)
+        j = f.read(pos - k).rfind(b"\n")
+        if j >= 0:
+            pos = k + j + 1
+            break
+        pos = k
+    f.truncate(pos)
+    return size - pos
 
 
 # ======================================================================================= the streaming chain
@@ -567,6 +602,9 @@ class Store:
         self.min_free_gb = min_free_gb
         self.jsonl_on = True
         self.warning = None
+        self.prune_warning = None
+        self.torn_cut: dict[str, int] = {}        # torn tails found and dealt with during the run {file: times}
+        self.tmp_removed = self._remove_stale_tmp()
         self.repaired = self._repair_tails()
         self.day = self._day_on_disk()
         self.free_gb = None
@@ -576,6 +614,25 @@ class Store:
 
     def path(self, name: str) -> str:
         return os.path.join(self.dir, name)
+
+    def _remove_stale_tmp(self) -> list[str]:
+        """Temp files of the atomic writes (``<name>.tmp<pid>``) that a kill or a failed write left in the state
+        dir. Only those older than TMP_STALE_S go: a live one exists for milliseconds, and another process writing
+        into this dir (a mock run) must not lose the one it is about to rename. Returns the names removed."""
+        out = []
+        now = time.time()
+        for f in sorted(os.listdir(self.dir)):
+            stem, sep, pid = f.rpartition(".tmp")
+            if not sep or not stem or not pid.isdigit():
+                continue
+            p = self.path(f)
+            try:
+                if os.path.isfile(p) and now - os.path.getmtime(p) > TMP_STALE_S:
+                    os.remove(p)
+                    out.append(f)
+            except OSError:
+                continue
+        return out
 
     def _repair_tails(self) -> dict:
         """A kill or power cut in the middle of an append can leave a last line without its newline; the next append
@@ -588,22 +645,11 @@ class Store:
             p = self.path(f"{name}.jsonl")
             try:
                 with open(p, "rb+") as f:
-                    size = f.seek(0, 2)
-                    if size == 0:
+                    if f.seek(0, 2) == 0:
                         continue
-                    f.seek(size - 1)
-                    if f.read(1) != b"\n":
-                        pos = size
-                        while pos > 0:
-                            k = max(0, pos - 65536)
-                            f.seek(k)
-                            j = f.read(pos - k).rfind(b"\n")
-                            if j >= 0:
-                                pos = k + j + 1
-                                break
-                            pos = k
-                        f.truncate(pos)
-                        out[f"{name}.jsonl"] = size - pos
+                    cut = _cut_torn_tail(f)
+                    if cut:
+                        out[f"{name}.jsonl"] = cut
                 bad = self._drop_corrupt_lines(p)
                 if bad:
                     self.corrupt_dropped[f"{name}.jsonl"] = bad
@@ -638,11 +684,15 @@ class Store:
                 bad += 1
         if bad:
             tmp = f"{p}.tmp{os.getpid()}"
-            with open(tmp, "wb") as f:
-                f.write(b"".join(x + b"\n" for x in keep))
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, p)
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(b"".join(x + b"\n" for x in keep))
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, p)
+            except BaseException:
+                _unlink_quiet(tmp)
+                raise
         return bad
 
     def _last_record(self, name: str, want=lambda r: True) -> dict | None:
@@ -740,21 +790,53 @@ class Store:
                 if os.path.exists(src):
                     dst = os.path.join(self.dir, "archive", f"{name}-{self.day}.jsonl")
                     if os.path.exists(dst):               # restart on the same day after a rotation: append
-                        with open(src) as a, open(dst, "a") as b:
-                            shutil.copyfileobj(a, b)
-                        os.remove(src)
+                        self._merge_into(src, dst)
                     else:
                         os.replace(src, dst)
             self.prune(t)
         self.day = day
 
+    @staticmethod
+    def _merge_into(src: str, dst: str) -> None:
+        """Append src to the archive file dst and remove src, so that a kill at any point leaves no duplicate rows:
+        the joined file is built beside dst and renamed over it (all or nothing), and when dst already ends with
+        src's bytes (killed after the rename, before src was removed) nothing is appended again."""
+        with open(src, "rb") as f:
+            new = f.read()
+        with open(dst, "rb") as f:
+            old = f.read()
+        if new and not old.endswith(new):
+            if old and not old.endswith(b"\n"):
+                old += b"\n"
+            tmp = f"{dst}.tmp{os.getpid()}"
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(old)
+                    f.write(new)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, dst)
+            except BaseException:
+                _unlink_quiet(tmp)
+                raise
+        os.remove(src)
+
     def prune(self, t: float) -> None:
         """Delete archived days older than keep_days and raw days older than keep_raw_days."""
         cut = (datetime.fromtimestamp(t, timezone.utc) - timedelta(days=self.keep_days)).strftime("%Y%m%d")
-        for f in os.listdir(os.path.join(self.dir, "archive")):
-            d = f.rsplit("-", 1)[-1].split(".")[0]
-            if d.isdigit() and d < cut:
-                os.remove(os.path.join(self.dir, "archive", f))
+        arch = os.path.join(self.dir, "archive")
+        dated = [(f.rsplit("-", 1)[-1].split(".")[0], f) for f in os.listdir(arch)]
+        dated = [(d, f) for d, f in dated if d.isdigit()]
+        self.prune_warning = None
+        if dated and max(d for d, _ in dated) < cut:
+            # every archived day would go at once: a host clock far in the future (or a watcher that was off for
+            # longer than keep_days). Deleting is the one thing that cannot be undone, so leave the files alone.
+            self.prune_warning = (f"archive not pruned: every archived day is older than {self.keep_days} days at "
+                                  f"{iso(t)} (host clock jump?); nothing deleted")
+        else:
+            for d, f in dated:
+                if d < cut:
+                    os.remove(os.path.join(arch, f))
         rawd = self.path("raw")
         if os.path.isdir(rawd):
             cut = (datetime.fromtimestamp(t, timezone.utc) - timedelta(days=self.keep_raw_days)).strftime("%Y%m%d")
@@ -785,6 +867,7 @@ class Store:
         self.rotate_if_needed(t)
         path = self.path(f"{name}.jsonl")
         text = "".join(json.dumps(r, allow_nan=False, separators=(",", ":")) + "\n" for r in recs)
+        text = self._fresh_line(name, path) + text
         size0 = os.path.getsize(path) if os.path.exists(path) else 0
         try:
             with open(path, "a") as f:
@@ -792,9 +875,33 @@ class Store:
         except OSError:
             try:                                              # never leave a torn line for the next append
                 os.truncate(path, size0)
-            except OSError:
+            except OSError:                                   # (a full disk can refuse even that: _fresh_line)
                 pass
             raise
+
+    def _fresh_line(self, name: str, path: str) -> str:
+        """Make sure the next append starts on a fresh line. A failed append is cut back at once (``append``), but
+        that cut can fail too (a full copy-on-write disk refuses a truncate), and then the torn line would have the
+        next record glued onto it. So the file's last byte is looked at before every append: a torn tail is cut
+        back to the last complete line, and when that still fails the append starts with a newline, which leaves
+        the torn piece as one bad line of its own (readers skip lines that are not JSON). Counted in ``torn_cut``.
+        Returns the text to put in front of the append ("" or a newline)."""
+        try:
+            with open(path, "rb+") as f:
+                size = f.seek(0, 2)
+                if size == 0:
+                    return ""
+                f.seek(size - 1)
+                if f.read(1) == b"\n":
+                    return ""
+                self.torn_cut[f"{name}.jsonl"] = self.torn_cut.get(f"{name}.jsonl", 0) + 1
+                try:
+                    _cut_torn_tail(f)
+                    return ""
+                except OSError:
+                    return "\n"
+        except FileNotFoundError:
+            return ""
 
     def write_state(self, doc: dict) -> None:
         atomic_write_json(self.path("state.json"), doc)
@@ -1166,6 +1273,9 @@ class Daemon:
         self.open_segments = set()
         self.write_errors = 0
         self.last_write_error = None
+        self.state_write_errors = 0
+        self.last_state_write_error = None
+        self.restarts_without_block = 0
         self.worker_hung = False
         self._chain_error_gap = False
         self._write_gap = False
@@ -1218,6 +1328,21 @@ class Daemon:
                     self.log(f"chain worker took no data for {WORKER_STUCK_S:.0f} s: killing it")
                     self.worker.terminate()
                     return
+
+    def _flush_segment(self, wait_s: float = FLUSH_WAIT_S) -> None:
+        """End the open segment and wait (at most ``wait_s``) until the worker has committed the minutes it holds
+        (warm-up and look-ahead backlog) and they are in the files. Called before a reopen request: the samples
+        after a stall start a new segment anyway, and a driver that is asked to close a dead stream has aborted the
+        whole process more than once (SDRplay ``ReleaseDevice() failed``, a C++ exception nothing here can catch),
+        which used to take the backlog with it."""
+        if self.seg is None:
+            return
+        sid = self.seg.id
+        self._end_segment()
+        t0 = time.time()
+        while sid in self.open_segments and self.worker.alive() and time.time() - t0 < wait_s:
+            self._drain(timeout=0.5)
+            self._heartbeat()
 
     def on_block(self, b: rd.Block) -> None:
         if not self.worker.alive():
@@ -1395,8 +1520,13 @@ class Daemon:
                 "disk": {"free_gb": _r(self.store.free_gb, 2), "raw_recording": self.store.raw_on,
                          "jsonl_writing": self.store.jsonl_on, "warning": self.store.warning,
                          "write_errors": self.write_errors, "last_write_error": self.last_write_error,
+                         "state_write_errors": self.state_write_errors,
+                         "last_state_write_error": self.last_state_write_error,
+                         "torn_lines_cut": dict(getattr(self.store, "torn_cut", {})),
+                         "prune_warning": getattr(self.store, "prune_warning", None),
                          "torn_lines_cut_on_start": getattr(self.store, "repaired", {}),
-                         "corrupt_lines_dropped_on_start": getattr(self.store, "corrupt_dropped", {})}}
+                         "corrupt_lines_dropped_on_start": getattr(self.store, "corrupt_dropped", {}),
+                         "stale_tmp_removed_on_start": getattr(self.store, "tmp_removed", [])}}
 
     def _heartbeat(self, force: bool = False) -> None:
         now = time.time()
@@ -1407,8 +1537,11 @@ class Daemon:
                 self._trim()
             try:
                 self.store.write_state(self.state_doc())
-            except OSError as e:
-                self.log(f"state.json write failed: {e}")
+            except OSError as e:                             # disk full: the watch goes on, later heartbeats say so
+                self.state_write_errors += 1
+                self.last_state_write_error = f"{iso(now)} {e}"
+                if self.state_write_errors == 1 or self.state_write_errors % 100 == 0:
+                    self.log(f"state.json write failed ({self.state_write_errors} so far): {e}")
 
     # -- main loop
     def request_stop(self, *_a) -> None:
@@ -1465,20 +1598,34 @@ class Daemon:
                     self.errors.append("radio reader thread died")
                     break
                 else:
-                    idle = now - self.last_block_wall
+                    stuck = self.radio.stuck_call()
+                    if stuck is not None and stuck[1] > rd.CALL_STUCK_S.get(stuck[0], math.inf):
+                        # a driver call that never returns sees no stop or restart flag: nothing in this process
+                        # can recover it. Give up (shutdown flushes the backlog) and let systemd start a fresh one
+                        self.status = "stalled"
+                        self.exit_reason = (f"radio_wedged: the driver's {stuck[0]} call has not returned for "
+                                            f"{stuck[1]:.0f} s")
+                        self.errors.append(self.exit_reason)
+                        self.log(f"{self.exit_reason}: giving up (exit 1)")
+                        break
+                    # no block since the later of the last one and the moment this stream came up: time spent
+                    # opening or in a reopen backoff is not a stall of the stream that follows it
+                    idle = now - max(self.last_block_wall, self.radio.streaming_wall or 0.0)
                     if idle > STALL_S and self.radio.stats.state == "streaming":
                         self.status = "stalled"
                         if idle > RESTART_S and now - restarted_at > RESTART_S:
+                            if self.restarts_without_block >= MAX_DEAD_RESTARTS:
+                                # reads return, but no samples even after repeated reopens: give up and let
+                                # systemd (Restart=on-failure) start a fresh process
+                                self.exit_reason = "radio_wedged: no samples after repeated reopen requests"
+                                self.errors.append(self.exit_reason)
+                                self.log(f"{self.exit_reason}: giving up (exit 1)")
+                                break
+                            self._flush_segment()            # first: what the worker holds goes to the files
                             self.log(f"no samples for {idle:.0f} s: reopening the radio")
                             self.radio.restart()
-                            restarted_at = now
-                            self.restarts_without_block = getattr(self, "restarts_without_block", 0) + 1
-                            if self.restarts_without_block > MAX_DEAD_RESTARTS:
-                                # a readStream stuck in the driver never sees the restart flag: give up and let
-                                # systemd (Restart=on-failure) start a fresh process
-                                self.status = self.exit_reason = "radio_wedged"
-                                self.errors.append("radio_wedged: no samples after repeated reopen requests")
-                                break
+                            restarted_at = time.time()
+                            self.restarts_without_block += 1
                 self._drain()
                 self._heartbeat()
         except Exception as e:
@@ -1573,7 +1720,11 @@ def main(argv=None, args=None) -> int:
             log("--radio mock needs --mock-files")
             return 2
         faults = json.loads(args.mock_faults) if args.mock_faults else []
-        radio = rd.MockRadio(files=args.mock_files, speed=args.speed, loop=args.loop, faults=faults)
+        try:
+            radio = rd.MockRadio(files=args.mock_files, speed=args.speed, loop=args.loop, faults=faults)
+        except FileNotFoundError as e:
+            log(str(e))
+            return 2
         align = args.align or "start"
     store = Store(args.state_dir, keep_days=args.keep_days, raw=args.raw, keep_raw_days=args.keep_raw_days,
                   min_free_gb=args.min_free_gb)
@@ -1586,7 +1737,15 @@ def main(argv=None, args=None) -> int:
     log(f"live: radio {args.radio}, state dir {args.state_dir}, window {args.history_min}+1+{args.lookahead_min} min"
         f"{'' if args.no_warmup else ' (warm-up)'}, storm level restored from {d.restored_minutes} minutes")
     rc = d.run()
-    log(f"stopped: {d.n_minutes} minutes, {d.n_events} events, {d.n_segments} segments")
+    log(f"stopped: {d.n_minutes} minutes, {d.n_events} events, {d.n_segments} segments"
+        f"{'' if rc == 0 else f' (exit {rc}: {d.exit_reason})'}")
+    if radio.alive:
+        # the reader thread is still inside a driver call. Everything is flushed and state.json is written, so
+        # leave without the interpreter's normal exit: the driver's own teardown could wait on that call for ever
+        log("radio reader thread still inside the driver: hard exit")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(rc or 1)
     return rc
 
 

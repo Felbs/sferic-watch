@@ -53,6 +53,13 @@ short read      fewer samples than asked: normal for this driver, counted in ``s
 exception       device gone or driver error: ``read_errors`` += 1, the stream is closed and the device reopened
                 with backoff 1, 2, 4 ... 60 s (``reopens``, ``open_failures``); the next block is ``gap_before``.
 restart()       the consumer's watchdog asks for a close and reopen (stalled stream).
+wedged call     a driver call (open, read, close) that does not return cannot be interrupted from here. The reader
+                notes when it enters and leaves each one; ``stuck_call`` tells the consumer which call it has been
+                inside and for how long, and the consumer gives up past ``CALL_STUCK_S`` (the process exits and its
+                supervisor starts a fresh one).
+
+The reopen backoff starts again at 1 s after a stream that delivered samples for ``BACKOFF_RESET_S`` (60 s), so rare,
+widely spaced driver errors each cost 1 s and do not climb the ladder.
 """
 from __future__ import annotations
 
@@ -66,6 +73,10 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 
 BACKOFF_RESET_S = 60.0        # a stream that ran this long resets the reopen backoff
+# A driver call still not back after this long is wedged (``RadioSource.stuck_call``). A read has a 1 s timeout and a
+# close takes about a second. An open is slow by nature: at boot the SDRplay service has kept one waiting for 254 s
+# (journal, 2026-11-22), so it gets much longer before it counts as stuck.
+CALL_STUCK_S = {"open": 900.0, "read": 120.0, "close": 120.0}
 FS = 62500.0
 FC = 15000.0
 ANTENNA = "Antenna C"
@@ -179,6 +190,8 @@ class RadioSource:
         self._walk_shift = 0.0                     # slow walk measured on the lag minimum (re-anchor by this)
         self._shift_out = 0.0                      # anchor refinement to announce on the next block
         self.finished = False             # the source has nothing more to give (mock end of files)
+        self._in_call: tuple[str, float] | None = None   # (driver call the reader is inside, monotonic time it began)
+        self.streaming_wall: float | None = None          # host time the current stream began to deliver (after settle)
 
     # ------------------------------------------------------------------ to override
     def now(self) -> float:
@@ -239,6 +252,20 @@ class RadioSource:
 
     def ring_fill(self) -> float:
         return self._ring_n / self.cap if self.cap else 0.0
+
+    def stuck_call(self) -> tuple[str, float] | None:
+        """(which, seconds) when the reader thread is inside a driver call right now ("open", "read" or "close" and
+        for how long), else None. Waiting in a reopen backoff is not a driver call."""
+        c = self._in_call
+        return None if c is None else (c[0], time.monotonic() - c[1])
+
+    def _driver(self, which: str, fn, *a):
+        """Run one driver call, noting it for ``stuck_call``."""
+        self._in_call = (which, time.monotonic())
+        try:
+            return fn(*a)
+        finally:
+            self._in_call = None
 
     # ------------------------------------------------------------------ reader thread
     def _put(self, b: Block) -> None:
@@ -305,12 +332,12 @@ class RadioSource:
         """Open, settle and read until stop / restart / error."""
         self._streaming_since = time.monotonic()
         self.stats.state = "opening"
-        self._open()
+        self._driver("open", self._open)
         self.stats.state = "settling"
         buf = np.empty(2 * self.chunk, np.int16)
         got, t_s = 0, time.monotonic()
         while got < self.fs * self.settle_s and time.monotonic() - t_s < SETTLE_MAX_S and not self._stop.is_set():
-            r = self._read(buf)
+            r = self._driver("read", self._read, buf)
             if r > 0:
                 got += r
         self._mark_gap()
@@ -319,9 +346,10 @@ class RadioSource:
         self._verify = False
         self.stats.state = "streaming"
         self._streaming_since = time.monotonic()
+        self.streaming_wall = time.time()
         while not self._stop.is_set() and not self._restart.is_set():
             t_call = self.now()
-            r = self._read(buf)
+            r = self._driver("read", self._read, buf)
             t_ret = self.now()
             if r > 0:
                 if self._verify and not self._need_anchor:
@@ -398,7 +426,7 @@ class RadioSource:
                 fails += 1
             finally:
                 try:
-                    self._close()
+                    self._driver("close", self._close)
                 except Exception:
                     pass
                 self._mark_gap()
@@ -523,6 +551,9 @@ class MockRadio(RadioSource):
         self.arrays = [np.asarray(a, np.int16) for a in arrays]
         if not self.files and not self.arrays:
             raise ValueError("MockRadio needs files or arrays")
+        missing = [f for f in self.files if not os.path.isfile(f)]
+        if missing:                               # the reader took this for a device error and retried for ever
+            raise FileNotFoundError(f"mock file not found: {', '.join(missing)}")
         self.speed, self.loop, self.settle = float(speed), bool(loop), bool(settle)
         if self.loop and sum(self._src_len(i) for i in range(len(self.files) or len(self.arrays))) == 0:
             self.loop = False                     # nothing to loop over: end at once instead of spinning for ever

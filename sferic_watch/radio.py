@@ -536,7 +536,7 @@ class SoapyRadio(RadioSource):
             raise RuntimeError(f"{NO_SDR_ENV} is set: the real SDR may not be opened in this environment")
         import SoapySDR
         from SoapySDR import SOAPY_SDR_CS16, SOAPY_SDR_RX
-        SoapySDR.SoapySDR_setLogLevel(SoapySDR.SOAPY_SDR_FATAL)
+        SoapySDR.setLogLevel(SoapySDR.SOAPY_SDR_FATAL)
         self._rx = SOAPY_SDR_RX
         sdr = SoapySDR.Device(self.driver)
         sdr.setAntenna(SOAPY_SDR_RX, 0, self.antenna)

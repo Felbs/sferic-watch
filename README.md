@@ -231,8 +231,8 @@ still the ones from recorded captures on a fake ("mock") radio.
 |---|---|
 | how do I run it | `python -m sferic_watch live --radio soapy --antenna 'Antenna C'` (below) |
 | where does it write | `~/.local/state/sferic-watch/`: `state.json`, `minutes.jsonl`, `events.jsonl`, `alerts.jsonl` |
-| what does an alert mean | "much more trusted lightning than usual for this hour" (a relative level, not a distance) |
-| how often is it wrong | 0 false rises in 25 h of replayed nights checked against GOES GLM satellite lightning; with that little data the honest upper bound is about 3 false rises per day |
+| what does an alert mean | "much more two-band lightning than usual for this hour" (a relative level, not a distance) |
+| how often is it wrong | the first rule (`live-1`) was wrong most of the time on the real radio: the satellite confirmed 3 of its 18 rises. The rule since 2026-12-05 (`live-2`) gives no rise over the same 8.9 days and none over the 25 h corpus. It has not yet been seen to rise on a real storm on the air (see *The storm level against the satellite*) |
 | how do I stop it | Ctrl-C, or `kill <pid>` of the daemon (the `pid` in `state.json`) |
 
 ```bash
@@ -300,11 +300,24 @@ the corpus soak. `--lookahead-min 0 --no-warmup` gives 2-62 s.
 **Outputs** (default `~/.local/state/sferic-watch`): `events.jsonl` (one line
 per stroke that passed the gate: time, peak dB, 16-30 kHz confirmation,
 hum block), `minutes.jsonl` (gated rate, confirmed rate, two-band rate,
-hum_frac, gated share, comb share, trusted, health: floor, NAA level, 0 Hz
+hum_frac, gated share, comb share, the strongest periodic pulse train
+(`periodic_ms`, `periodic_share`, `periodic_z`), trusted and why not
+(`untrusted_because`: `comb_share`, `gated_frac`, `periodic`,
+`frontend_dead` / `frontend_floor_high` / `frontend_clipping`), health:
+floor, NAA level, 0 Hz
 tone, clipping, radio faults in that minute, clock drift; plus explicit
 gap rows `{"gap": true, t, t_end, missing_min, reason}` where no minute
-was written: radio loss, a chain error or the watcher not running), `alerts.jsonl`,
-and `state.json` (heartbeat every 5 s, written atomically). Files rotate
+was written: radio loss, a chain error or the watcher not running), `alerts.jsonl`
+(one row per level change: `from`, `to`, `reason`, `statistic`,
+`stat_per_min`, `baseline_per_min`, `baseline_source`, `ratio`),
+and `state.json` (heartbeat every 5 s, written atomically; its `alert`
+block also says why the level cannot rise at the moment: `hold`
+`new_segment` or `frontend_step`, with the step's time and size). Rows
+carry `"live": "live-2"`; rows of the first rule (`live-1`, up to
+2026-12-05) have no `periodic_*` fields, and its alert rows have
+`stat_conf_per_min` / `baseline_conf_per_min` instead. Every field is in
+`sferic_watch/schema.json` (`$defs`: `live_minute`, `live_alert`,
+`live_alert_state`). Files rotate
 at UTC midnight into `archive/` (kept 30 days); optional raw recording
 (`--raw`) stops when the disk has under 5 GB free. A write that fails (disk
 full) loses those records and nothing else: the watcher keeps running, the
@@ -313,22 +326,55 @@ next write starts on a fresh line, and `state.json` counts it under `disk`
 While the disk is full `state.json` itself cannot be written, so its
 heartbeat looks old until there is room again.
 
-**Storm level.** quiet / active / storm / severe from the *trusted*,
-gated, 16-30 kHz *confirmed* rate: the 10-minute median against a baseline
-(larger of the last 6 h and the same UTC hour band on earlier days, never
-under 10/min), with hysteresis (up after 3 minutes over 3x / 6x / 12x the
-baseline and over 40 / 80 / 200 per minute, down after 15 minutes under
-70 % of that). Untrusted minutes (comb share over 0.25 or over 20 % gated)
-never count, so buzz cannot raise it; nor do minutes whose front end is
-dead (floor under -120 dBFS), swamped (floor over -40 dBFS) or clipping
-(over 0.01 % of samples at full scale): those used to read as trusted quiet
-sky. Only a new trusted minute moves the level up, and when fewer than 5
-of the last 10 minutes are trusted for 15 minutes the level steps down one
-step per 15 minutes (`reason: no_trusted_minutes`) instead of holding for
-ever. On start the level and its baselines are rebuilt from the minute
-files of the last 8 days. Alert minutes stay out of the
-baseline for up to 6 h. A notifier hook exists (`--notify-cmd`); nothing
-goes to the network by default.
+**Storm level** (`live-2`, since 2026-12-05). quiet / active / storm /
+severe from the *two-band* rate above chance: gated events that have a
+separate impulse in the 16-30 kHz band within 0.5 ms (`v2_per_min`), less
+what two unrelated pulse trains of those sizes would give
+(`v2_chance_per_min`). The level is the 10-minute median of that against a
+baseline (larger of the last 6 h and the same UTC hour band on earlier
+days, never under 8/min), with hysteresis: up after 3 minutes over 3x / 6x
+/ 12x the baseline and over 30 / 60 / 150 per minute, down after 15 minutes
+under 70 % of that. What counts and what does not:
+
+- A minute counts when it is trusted, or untrusted only because the mains
+  gate blanked up to half of it (its count is then scaled to the open
+  time). Minutes with a comb share over 0.25 never count, nor do minutes
+  whose front end is dead (floor under -120 dBFS), swamped (floor over
+  -40 dBFS) or clipping (over 0.01 % of samples at full scale).
+- **Periodic trains.** A minute whose events keep time is a machine, not
+  the sky: it is marked untrusted (`periodic`) and never counts.
+  `sferic_watch/periodic.py` looks at the time differences between all
+  pairs of events up to 43 ms apart. A regular train of any period from 2
+  to 40 ms puts a narrow tooth there; the test asks what share of the
+  minute's events has a partner exactly one period later (within 0.25 ms),
+  beyond what the same minute's histogram holds just beside that tooth.
+  That null follows the rate and the clustering of real sferics (random
+  events and bursts of strokes a few ms apart, at 1000 to 20 000 a minute,
+  give a share under 0.04 and under 7 sigma; the test fires at 0.15 and
+  8 sigma, with at least 60 events).
+- **Front-end step.** The 24 kHz transmitter NAA is the one steady signal
+  of known strength in the band. When its level over 3 minutes stands 6 dB
+  or more over where it was in the 30 minutes before (their 75th
+  percentile, so the sunrise and sunset fades of that path, which dip and
+  come back, do not count), the receiver is no longer the one the baseline
+  was learned on. The baseline is dropped and learned again from the
+  minutes after the step, which takes at least 90 minutes; until then the
+  level cannot rise (`hold: frontend_step`), and a level above quiet steps
+  down (`reason: no_baseline`).
+- **New segment.** No rise in the first 10 minutes after a hole in the
+  minute rows (`hold: new_segment`): the 10-minute median must lie inside
+  the segment.
+- Only a new usable minute moves the level up, and when fewer than 5 of the
+  last 10 minutes are usable for 15 minutes the level steps down one step
+  per 15 minutes (`reason: no_trusted_minutes`) instead of holding for ever.
+
+On start the level, its baselines and the last front-end step are rebuilt
+from the minute files of the last 8 days (rows written by `live-1` hold
+everything the new rule needs, so the baseline is there at once). Alert
+minutes stay out of the baseline for up to 6 h. A notifier hook exists
+(`--notify-cmd`); nothing goes to the network by default. Why the rule
+changed, and what it does on the recorded history, is under *The storm
+level against the satellite* below.
 
 ### Measured (mock radio on real captures, 2026-11-15, after the repair round)
 
@@ -356,6 +402,17 @@ it now says so instead of holding a level it cannot see. Not caught: 10-20
 08-11Z had 50-90 GLM-matched per minute all night long, so its own baseline
 was already high. The level is relative: it says "much more than usual",
 not "lightning nearby".
+
+That replay was the first rule (`live-1`). Read again on 2026-12-05 it is
+weaker than it looked: NAA rose 13 dB between the 03:30Z and 04:00Z
+captures (-76 to -63 dBFS), the antenna feed's jump from its weak to its
+strong state, and the counts rose with it. The satellite did show the storm
+beginning (flashes within 500 km: under 0.3 a minute until 02:30Z, 2-4 from
+03:00Z to 04:00Z, 6-8 by 05:00Z), but the jump in the count at 04:07Z was
+mostly the feed: the 44-70 two-band events a minute of 04:00-05:00Z are what
+a quiet evening gives in the strong state (11-03 21:00Z: 63 a minute with
+0.1 GLM flashes a minute within 1000 km). Under `live-2` the same
+corpus gives no rise at all, see below.
 
 ### Stress test (`bench/stress_live.py`, mock radio only, 2026-11-15, repair round)
 
@@ -489,6 +546,133 @@ installation show.
 | slow open | once, at boot: the driver's open took 254 s. The watchdog then asked for a needless reopen (fixed above) |
 | disk full | once (2026-12-02): one `state.json` write failed, the watcher kept running |
 | systemd stop | flushes: a stop after 25.7 minutes of run wrote all 24 whole minutes, in about 6 s |
+
+### Being told, and checking alerts against the satellite
+
+Two small programs sit beside the live watcher and only read its files. `python -m sferic_watch.notify` shows a desktop notification when the storm level rises to storm or severe and when it is back to quiet (optional phone push through a webhook, off unless configured; `--test` fires a sample), and says once when the watcher looks dead while its service is running. `python -m sferic_watch.glm_check history` checks every rise against GOES GLM satellite lightning: flashes within 500 / 1000 / 2000 km of home in the 20 minutes of the rise against a quiet 20 minutes before, verdict confirmed / not confirmed / unknown in `alerts_checked.jsonl`. First run over the live alert history (2026-11-15 to 12-04): 18 rises, 3 confirmed, 15 not confirmed, 0 unknown; neither of the two rises to "severe" on 12-04 was confirmed. A non-confirmation is not proof of a false alarm (GLM misses flashes and the radio hears farther than the check looks), but it is a reason to look. Install, settings and the fine print: [docs/ALERTS.md](docs/ALERTS.md); unit file `systemd/sferic-notify.service`.
+
+The checker needs `h5py` (`pip install .[glm]`). Those 18 rises are the
+first rule's (`live-1`). The next section is what the look found and what
+was changed.
+
+### The storm level against the satellite (`live-2`, 2026-12-05)
+
+**In plain words.** The first storm level counted clicks that looked like
+lightning in one band and were merely loud enough in a second one. On the
+real radio that was wrong five times in six. Most of what raised it was
+local: the antenna connection jumping between a weak and a strong state, a
+machine nearby, mains buzz. The level now counts only clicks seen as
+separate pulses in two bands at once, throws out minutes in which the
+pulses keep time like a machine, and refuses to rise when the receiver
+itself has just changed. Over the same three weeks the new rule raises
+nothing, and the satellite says there was nothing near to raise it for.
+That is not yet proof that it will rise for a real storm overhead; the
+bench says it should, and where it would not is listed below.
+
+`bench/alert_replay.py history` replays every minute row and every event of
+the record (12 850 minutes, 5.6 million events, holes as they are) through
+the old rule and the new one. The old rule, frozen in `bench/alert_v1.py`,
+reproduces all 18 recorded rises to the minute.
+
+**What the 18 rises were** (read from the minute rows and the event times,
+not from the satellite):
+
+| rises | what the record shows | what stops it now |
+|---|---|---|
+| 7 on 11-15/16 | The antenna feed has two states. 6 of the 7 came within minutes of NAA rising 7-14 dB, and every rate rose about tenfold or more with it, the two-band rate too (4 -> 70 a minute). The seventh stood on a baseline learned in the weak state | the front-end step (6), the statistic (1) |
+| 2 to "severe" on 12-04 | A machine: groups of four pulses about 8 ms apart, the group repeating every 32.1 ms (not mains), 1900-3000 events a minute for 7 minutes, strong (1 in 100 over 33 dB) and broadband (36-46 % seen in both bands). Two-band rate 25 -> 600-800 a minute. A third run at 17:48Z raised nothing, by the luck of which minutes were trusted; one minute of it also on 11-27 | the periodic veto: share 0.42-0.54 and 100-210 sigma on all 22 full minutes, 0.25-0.30 on 3 edge minutes |
+| 3 on 11-27 | 120 Hz buzz that passed the gate: 3000-4100 events a minute, median width 32-48 µs, 0-1 % seen in both bands. Confirmed rate 600-1300 a minute, 4-8x its baseline; two-band rate 6-18 a minute, no higher than before (7 -> 6, 17 -> 18, 8 -> 9) | the statistic |
+| 6 from 11-29 to 12-04, the 3 satellite-confirmed ones among them | Dense weak events (90 % of the peaks under 14.5 dB, 1-6 % seen in both bands). Confirmed rate 3-10x its baseline, two-band rate flat (before -> during: 12 -> 14, 22 -> 19, 14 -> 12, 6 -> 9, 16 -> 4, 24 -> 25 a minute). With one of the 11-27 rises, five on five days fall between 13:00Z and 14:20Z: a local morning source is suspected, not proven | the statistic |
+
+**The replay.**
+
+| rule | rises | confirmed by satellite | not confirmed |
+|---|---|---|---|
+| old (`live-1`, confirmed rate) | 18 | 3 | 15 |
+| two-band statistic alone | 9 (7 on 11-15/16, 2 machine) | 0 | 5; 4 fall on other minutes and were not checked |
+| + periodic veto | 7 | 0 | as above |
+| + front-end step = `live-2` | **0** | - | - |
+
+The 15 unconfirmed rises are all gone, and no new one appears. The three
+confirmed ones are gone too: at none of them did the two-band rate rise, so
+whatever lifted the count in those minutes was not what the satellite saw.
+The 10-minute hold after a hole changes nothing in this record (no rise
+depended on it; the first 30 minutes of a segment read the same as its
+next hour, median ratio 0.93-1.16), which is why it is 10 minutes and not
+longer. A floor step was looked at as a second front-end sign and not
+used: the detector floor moved by 1.5 dB or more 95 times in 9 days (the
+local buzz switching on and off) with the two-band rate unchanged.
+
+**Was there anything to see?** `bench/alert_replay.py glm` took one minute
+of GLM every half hour of the record (448 samples, the checker's own
+counting; 409 of them where the statistic can be read). Within 500 km
+there was no flash at all in 396 of the 409 and never more than 5 a
+minute. Within 1000 km the most was 19-32 a minute on 11-22 23:00-23:30Z,
+in a 38-minute run with no baseline yet (the statistic stood at
+112-125 a minute, against 12-50 on ordinary days), and 10-30 a minute on
+12-04 18-22Z, where the statistic was 37-56 against a baseline of 30-41:
+1.3-1.6x, a visible lift and no rise. So these three weeks had no storm
+near enough to raise the level, and it stayed quiet. It came close to
+"active" three times on very quiet nights (12-01 08:14-08:23Z and
+20:49-20:51Z, 12-02 10:48-10:53Z): 27-33 a minute on a baseline of 9-11,
+3.0-3.4x, where a rise needs 3x and 30 a minute on three usable minutes
+in a row; in the two morning cases the satellite shows lightning within
+2000 km coming up from next to nothing. "Storm" needs 6x; the largest
+ratio anywhere in the record is 3.6. Over the whole record the statistic follows
+the far field loosely: rank correlation with the flashes within 2000 km
++0.41 (the old confirmed rate: +0.12), within 1000 km +0.25 (old +0.29).
+
+**Does a real storm still raise it?** Not seen on the air yet. From the
+bench:
+
+- The corpus (150 captures, 25 h, `alert_replay.py corpus`): the old rule
+  rises at 11-06 04:07Z and 04:37Z, the new rule not at all, because of
+  the NAA step at 04:00Z described above; the baseline starts again there
+  and is then learned inside the storm, and the feed jumps once more at
+  07:30Z just as the storm grows. With the step rule switched off
+  (`--no-step`) the new statistic rises at the same two minutes (04:07Z
+  active at 5.2x, 04:38Z storm at 8.8x). Ten-minute captures every half
+  hour are a poor fit for the new rule in any case: it finds 10 steps
+  (some only because 20 of every 30 minutes are missing) and could not
+  have risen in 81 % of the corpus minutes. So the corpus still shows no
+  false rise, and no longer shows a true one. The periodic veto takes 1 of
+  the 1500 corpus minutes (a hum minute with 69 events); on the storm night
+  (112 minutes with 200-550 events) the periodic share is at most 0.12.
+- A constructed case (`alert_replay.py storm`): the live daemon on the
+  mock radio replays the 70 strongest minutes of that night back to back
+  (07:30-10:40Z, 5-19 GLM flashes a minute within 500 km, the feed in one
+  state, two-band rate 69-170 a minute) after restoring six hours of the
+  live record as its baseline. On a quiet night's baseline (7 a minute,
+  12-02 03-09Z) the level goes to storm at minute 12, the first minute
+  the segment hold allows, and to severe at minute 30. On the busiest
+  hours of the record (49 a minute, 12-04 21Z to 12-05 03Z) the same storm
+  reaches active once, at 3.1x, and falls back. Nothing happened in that
+  order; the engine, the rule and both pieces of signal are real.
+
+**What the new rule will miss.**
+
+- A storm that begins within minutes of a front-end step, and anything in
+  the 90 minutes or more after one. The record has 10 steps: 7 on the two
+  days of the jumping feed, 3 when NAA came back on the air after being
+  off (a false step: it cannot be told from a real one). 6.9 % of the
+  record's minutes fall in such a relearning time.
+- A front-end change while the watcher is down or during a hole of more
+  than 30 minutes is not seen at all (NAA changes by itself between day
+  and night): a restart on a changed antenna can still raise a false
+  alert, or hide a real one.
+- While NAA is off the air (almost 8 hours on 11-30) no step can be seen.
+- Everything in a minute the machine or the buzz owns: 182 minutes of the
+  record are dropped as periodic (26 machine, 156 mains).
+- A pulse train slower than 25 a second, and irregular arcing, are not
+  vetoed.
+- Weak and far storms. 10-30 flashes a minute at 500-1000 km moved the
+  statistic by 1.3-1.6x. On a busy background even the bench's storm is
+  only "active". The level is relative; a fixed threshold in flashes is
+  not something one antenna can give.
+- In all, the level could not have risen in 32 % of the record's minutes:
+  18 % had fewer than 5 usable minutes in 10 (as under the old rule), 7 %
+  were after a front-end step, 6 % in the first 10 minutes of a segment,
+  2 % had no baseline yet.
 
 ## The panel
 

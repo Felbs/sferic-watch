@@ -13,6 +13,7 @@ dependencies = ["numpy>=1.26", "scipy>=1.11"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+glm = ["h5py>=3.8"]             # only sferic_watch.glm_check (the satellite check of alerts) and the bench GLM tools read GLM files
 
 [project.scripts]
 sferic-watch = "sferic_watch.cli:main"

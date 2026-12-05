@@ -49,6 +49,13 @@ What it does not do, so it does not nag:
 
 The level is relative: "much more lightning than usual is being heard", not "lightning is near".
 
+Since 2026-12-05 (`live-2`) the watcher counts something else than before: lightning clicks seen in two bands at
+once, with minutes dominated by a machine's regular pulses left out, and no rise while the receiver itself has just
+changed (the README's *The storm level against the satellite* has the why and the numbers). Alert rows keep the
+fields the notifier reads (`from`, `to`, `t`, `ratio`, `baseline_source`); a step down may now carry
+`reason: no_baseline`. While the watcher relearns its baseline after such a change (at least 90 minutes) it cannot
+announce anything; `state.json` says so (`alert.hold`), the notifier does not.
+
 Desktop notifications go to the session's notification server (`org.freedesktop.Notifications` over the session
 bus, called with `busctl` the way Omarchy's own `omarchy-notification-send` does; `notify-send` is the fallback).
 

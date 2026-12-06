@@ -73,8 +73,8 @@ fields, alert rows with ``stat_conf_per_min`` / ``baseline_conf_per_min``. ``liv
 detection (``engine``) is the same in both. Field by field: ``schema.json``, ``$defs`` ``live_minute``,
 ``live_alert``, ``live_alert_state``.
 archive/       the .jsonl files of earlier UTC days (``events-YYYYMMDD.jsonl`` ...), kept ``keep_days`` (30).
-snips/         raw snippets (2.56 ms of int16 I/Q) around up to 30 events of each minute, 10 of each kind, for
-               studying pulse shapes (``snips`` module doc); day files kept 30 days, not written while the disk is
+snips/         raw snippets (4.1 ms of int16 I/Q) around up to 30 events of each minute, 10 of each kind, for
+               studying pulse shapes (``snips`` module doc); day files kept 21 days, not written while the disk is
                under ``min_free_gb``. On in ``live`` unless ``--no-snips``.
 raw/           optional (``--raw``) per-minute .cs16 + .json sidecar, kept ``keep_raw_days``; raw recording stops
                (and state.json warns) when the disk has less than ``min_free_gb`` (5 GB) free; below 0.5 GB the
@@ -1606,7 +1606,7 @@ class Daemon:
         if sp is not None and self.snip_store is not None and wrote_events and len(sp["idx"]) \
                 and (self.store.free_gb is None or self.store.free_gb >= self.store.min_free_gb):
             # only beside the events they join to, and never when the disk is under the raw-recording floor
-            self.snip_store.write(sn.records(sp, ev, seg.epoch), t_min)
+            self.snip_store.write(sn.records(sp, ev, [e["t"] for e in evs], seg.epoch), t_min)
         gap = self._gap_row(t_min, delta)
         if self._write("minutes", ([gap] if gap else []) + [rec], t_min):
             self.prev_end = t_min + float(row["dur_s"] or self.minute_s)
@@ -1875,7 +1875,7 @@ def build_parser(ap: argparse.ArgumentParser | None = None) -> argparse.Argument
                     help="start the storm level from scratch instead of replaying the minute files")
     ap.add_argument("--raw", action="store_true", help="also record raw per-minute .cs16 (off by default)")
     ap.add_argument("--no-snips", action="store_true",
-                    help="do not keep raw snippets of a sample of the events (snips/, about 27 MB a day)")
+                    help="do not keep raw snippets of a sample of the events (snips/, about 45 MB a day)")
     ap.add_argument("--keep-snip-days", type=int, default=sn.KEEP_DAYS)
     ap.add_argument("--keep-days", type=int, default=KEEP_DAYS)
     ap.add_argument("--keep-raw-days", type=int, default=KEEP_RAW_DAYS)

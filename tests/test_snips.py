@@ -32,7 +32,7 @@ def test_rawkeep_cuts_across_pieces_and_forgets():
     for size in (700, 1, 1299, 2000, 1000):
         k.add(pos, raw[2 * pos:2 * (pos + size)])
         pos += size
-    for a, b in ((0, 160), (650, 810), (699, 702), (1990, 4100), (4840, 5000)):
+    for a, b in ((0, 256), (650, 906), (699, 702), (1990, 4100), (4744, 5000)):
         assert np.array_equal(k.cut(a, b), raw[2 * a:2 * b])
     assert k.cut(-1, 100) is None and k.cut(4900, 5001) is None and k.cut(10, 10) is None
     k.drop_before(2000)                                    # the first three pieces end at or before 2000
@@ -42,19 +42,20 @@ def test_rawkeep_cuts_across_pieces_and_forgets():
 
 def test_choose_is_capped_per_kind_fills_up_and_repeats():
     rng = np.random.default_rng(2)
-    conf = rng.random(400) < 0.1
-    hum = rng.random(400) < 0.5
-    idx = sn.choose(conf, hum, seed=7)
+    coinc = rng.random(400) < 0.1
+    conf = coinc | (rng.random(400) < 0.4)
+    idx = sn.choose(coinc, conf, seed=7)
     assert len(idx) == sn.PER_MIN and np.all(np.diff(idx) > 0)
-    kind = sn.kinds(conf, hum)[idx]
+    kind = sn.kinds(coinc, conf)[idx]
     assert [int((kind == k).sum()) for k in range(3)] == [sn.PER_KIND] * 3
-    assert np.array_equal(idx, sn.choose(conf, hum, seed=7)) and not np.array_equal(idx, sn.choose(conf, hum, seed=8))
+    assert np.array_equal(idx, sn.choose(coinc, conf, seed=7))
+    assert not np.array_equal(idx, sn.choose(coinc, conf, seed=8))
     # a kind with few events: all of them, and the places left over go to the others
-    conf2 = np.zeros(400, bool)
-    conf2[:3] = True
-    idx2 = sn.choose(conf2, hum, seed=7)
+    coinc2 = np.zeros(400, bool)
+    coinc2[:3] = True
+    idx2 = sn.choose(coinc2, conf, seed=7)
     assert len(idx2) == sn.PER_MIN and set(range(3)) <= set(idx2.tolist())
-    assert np.array_equal(sn.choose(conf[:20], hum[:20], seed=1), np.arange(20))      # under the cap: every event
+    assert np.array_equal(sn.choose(coinc[:20], conf[:20], seed=1), np.arange(20))      # under the cap: every event
 
 
 def test_chain_snippets_are_the_raw_samples_at_the_events_and_change_nothing_else(scene, full_window):
@@ -103,6 +104,8 @@ def test_daemon_writes_day_files_that_join_to_the_events(tmp_path, scene):
     for r in recs:
         e = by_t[float(r["t"])]                            # exact join on the event's time
         assert bool(r["flags"] & sn.F_CONF) == e["conf"] and bool(r["flags"] & sn.F_HUM) == e["hum"]
+        assert bool(r["flags"] & sn.F_COINC) == e["coinc_hi"]
+        assert r["kind"] == (sn.KIND_COINC if e["coinc_hi"] else sn.KIND_CONF if e["conf"] else sn.KIND_PLAIN)
         assert abs(float(r["peak_db"]) - e["peak_db"]) < 0.006 and 0 <= r["t_peak"] - r["t"] < 0.01
         assert r["n_kind"] >= 1
     x = sn.iq_complex(recs)

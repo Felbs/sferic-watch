@@ -14,7 +14,7 @@ A record's ``t`` is the event's ``t`` in events.jsonl (its start, UTC seconds), 
 ``t_peak`` is the time of the sample at index PRE of ``iq``. ``iq`` is the receiver's int16 stream as it arrived,
 interleaved I, Q: nothing filtered, nothing gated, the DC not removed.
 
-About 27 MB a day at 30 a minute; days older than ``keep_days`` are deleted, and nothing is written while the disk is
+About 45 MB a day at 30 a minute; days older than ``keep_days`` are deleted, and nothing is written while the disk is
 below the watcher's free-space floor.
 """
 from __future__ import annotations
@@ -27,17 +27,19 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
-PRE = 40                      # samples before the peak (0.64 ms at 62.5 kHz)
-POST = 120                    # samples from the peak on (1.92 ms)
+PRE = 64                      # samples before the peak (1.02 ms at 62.5 kHz)
+POST = 192                    # samples from the peak on (3.07 ms)
 LEN = PRE + POST
 PER_KIND = 10                 # events kept per minute from each kind
 PER_MIN = 3 * PER_KIND
-KEEP_DAYS = 30
+KEEP_DAYS = 21
 VERSION = 1
 
-# kind of an event, from the flags the chain gave it (first match)
-KIND_CONF, KIND_HUM, KIND_OTHER = 0, 1, 2
-KINDS = {KIND_CONF: "two-band confirmed", KIND_HUM: "inside a mains-gated stretch", KIND_OTHER: "neither"}
+# kind of an event, from the evidence the chain has that it is broadband (first match). The hum flag is no use here:
+# it marks a whole 10 s block, and with a steady mains buzz every block carries it.
+KIND_COINC, KIND_CONF, KIND_PLAIN = 0, 1, 2
+KINDS = {KIND_COINC: "a 16-30 kHz peak at the same instant", KIND_CONF: "16-30 kHz energy over its floor, no peak",
+         KIND_PLAIN: "seen in the low band only"}
 
 F_CONF, F_COINC, F_HUM = 1, 2, 4
 
@@ -45,22 +47,22 @@ DTYPE = np.dtype([("t", "<f8"), ("t_peak", "<f8"), ("peak_db", "<f4"), ("conf_db
                   ("floor_dbfs", "<f4"), ("flags", "u1"), ("kind", "u1"), ("n_kind", "<u2"), ("iq", "<i2", (2 * LEN,))])
 
 
-def kinds(conf, hum) -> np.ndarray:
-    conf, hum = np.asarray(conf, bool), np.asarray(hum, bool)
-    return np.where(conf, KIND_CONF, np.where(hum, KIND_HUM, KIND_OTHER)).astype(np.uint8)
+def kinds(coinc, conf) -> np.ndarray:
+    coinc, conf = np.asarray(coinc, bool), np.asarray(conf, bool)
+    return np.where(coinc, KIND_COINC, np.where(conf, KIND_CONF, KIND_PLAIN)).astype(np.uint8)
 
 
-def choose(conf, hum, seed: int, per_kind: int = PER_KIND) -> np.ndarray:
+def choose(coinc, conf, seed: int, per_kind: int = PER_KIND) -> np.ndarray:
     """Indices of the events to keep for one minute, ascending: ``per_kind`` at random from each kind, and the
     places a kind leaves empty filled at random from the events not yet chosen. The draw depends only on the flags
     and ``seed`` (the minute's number in its segment), so the same signal always keeps the same events."""
-    k = kinds(conf, hum)
+    k = kinds(coinc, conf)
     n = len(k)
     if n <= 3 * per_kind:
         return np.arange(n)
     rng = np.random.default_rng(int(seed))
     picked = []
-    for kind in (KIND_CONF, KIND_HUM, KIND_OTHER):
+    for kind in (KIND_COINC, KIND_CONF, KIND_PLAIN):
         idx = np.nonzero(k == kind)[0]
         picked.append(idx if len(idx) <= per_kind else rng.choice(idx, per_kind, replace=False))
     got = np.concatenate(picked)
@@ -117,8 +119,8 @@ def cut_minute(keep: RawKeep, events: dict, fs: float, seed: int) -> dict:
     (times in seconds from the segment's first sample). Returns {"idx": indices into the events, "iq": int16
     array (n, 2*LEN), "n_kind": events of each chosen one's kind in the minute}; events whose window is not fully
     held (the first and last instants of a segment) are left out."""
-    idx = choose(events["conf"], events["hum"], seed)
-    k = kinds(events["conf"], events["hum"])
+    idx = choose(events["coinc_hi"], events["conf"], seed)
+    k = kinds(events["coinc_hi"], events["conf"])
     count = np.bincount(k, minlength=3)
     rows, used = [], []
     for i in idx:
@@ -132,15 +134,16 @@ def cut_minute(keep: RawKeep, events: dict, fs: float, seed: int) -> dict:
             "n_kind": count[k[used]].astype(np.uint16) if len(used) else np.zeros(0, np.uint16)}
 
 
-def records(snips: dict, events: dict, epoch) -> np.ndarray:
-    """The daemon's part: snippets of one minute as DTYPE records. ``epoch(sample)`` maps a sample number of the
-    segment to UTC seconds; the fields are rounded the way events.jsonl rounds them, so ``t`` joins exactly."""
+def records(snips: dict, events: dict, t_events, epoch) -> np.ndarray:
+    """The daemon's part: snippets of one minute as DTYPE records. ``t_events`` are the times the daemon wrote to
+    events.jsonl for this minute's events (taken as given, so ``t`` joins exactly); ``epoch(sample)`` maps a sample
+    number of the segment to UTC seconds."""
     idx = snips["idx"]
     out = np.zeros(len(idx), DTYPE)
     if not len(idx):
         return out
     fs = snips["fs"]
-    out["t"] = [round(epoch(float(events["t_start"][i]) * fs), 6) for i in idx]
+    out["t"] = [t_events[i] for i in idx]
     out["t_peak"] = [round(epoch(round(float(events["t_peak"][i]) * fs)), 6) for i in idx]
     out["peak_db"] = events["peak_db"][idx]
     out["conf_db"] = events["conf_db"][idx]
@@ -148,7 +151,7 @@ def records(snips: dict, events: dict, epoch) -> np.ndarray:
     out["floor_dbfs"] = events["floor_dbfs"][idx]
     conf, coinc, hum = (np.asarray(events[k], bool)[idx] for k in ("conf", "coinc_hi", "hum"))
     out["flags"] = conf * F_CONF + coinc * F_COINC + hum * F_HUM
-    out["kind"] = kinds(conf, hum)
+    out["kind"] = kinds(coinc, conf)
     out["n_kind"] = snips["n_kind"]
     out["iq"] = snips["iq"]
     return out

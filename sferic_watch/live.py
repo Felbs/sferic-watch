@@ -73,6 +73,9 @@ fields, alert rows with ``stat_conf_per_min`` / ``baseline_conf_per_min``. ``liv
 detection (``engine``) is the same in both. Field by field: ``schema.json``, ``$defs`` ``live_minute``,
 ``live_alert``, ``live_alert_state``.
 archive/       the .jsonl files of earlier UTC days (``events-YYYYMMDD.jsonl`` ...), kept ``keep_days`` (30).
+snips/         raw snippets (2.56 ms of int16 I/Q) around up to 30 events of each minute, 10 of each kind, for
+               studying pulse shapes (``snips`` module doc); day files kept 30 days, not written while the disk is
+               under ``min_free_gb``. On in ``live`` unless ``--no-snips``.
 raw/           optional (``--raw``) per-minute .cs16 + .json sidecar, kept ``keep_raw_days``; raw recording stops
                (and state.json warns) when the disk has less than ``min_free_gb`` (5 GB) free; below 0.5 GB the
                .jsonl writing stops too.
@@ -125,6 +128,7 @@ from sferic_watch import periodic as pdc
 from sferic_watch import pipeline as pl
 from sferic_watch import radio as rd
 from sferic_watch import report as rp
+from sferic_watch import snips as sn
 
 FS = rd.FS
 MINUTE_S = 60.0
@@ -255,7 +259,7 @@ class Chain:
 
     def __init__(self, fs: float = FS, minute_s: float = MINUTE_S, history_min: int = HISTORY_MIN,
                  lookahead_min: int = LOOKAHEAD_MIN, guard_s: float = GUARD_S, health: bool = True,
-                 warmup: bool = True):
+                 warmup: bool = True, snips: bool = False):
         self.fs = float(fs)
         self.N = int(round(minute_s * fs))
         self.G = int(round(guard_s * fs))
@@ -276,6 +280,8 @@ class Chain:
         self.memo = True                          # reuse the gate run of the previous commit when the window is the same
         self._gate_memo = None                    # ((w0, w1), ev, info, trains, flags)
         self.gate_runs = 0
+        self.snips = bool(snips)                  # also cut raw snippets around a sample of each minute's events
+        self.keep = sn.RawKeep() if self.snips else None
 
     # -- helpers
     def _iq(self, a: int, b: int) -> np.ndarray:
@@ -370,9 +376,13 @@ class Chain:
         if bad:                                   # dead or saturated front end: no sky reading, never trusted
             row["trusted"] = False
             row["untrusted_because"] = list(row.get("untrusted_because") or []) + bad
-        return {"minute": c, "t0_s": c * N / fs, "row": row, "events": events,
-                "health": dict(self.cache[c]["health"], too_wide=int(info["too_long"])),
-                "window_min": [w0, w1], "lookahead_min": w1 - c, "cpu_s": time.process_time() - t_cpu}
+        res = {"minute": c, "t0_s": c * N / fs, "row": row, "events": events,
+               "health": dict(self.cache[c]["health"], too_wide=int(info["too_long"])),
+               "window_min": [w0, w1], "lookahead_min": w1 - c}
+        if self.snips:
+            res["snips"] = sn.cut_minute(self.keep, events, fs, seed=c)
+        res["cpu_s"] = time.process_time() - t_cpu
+        return res
 
     def window(self, c: int, first: int, last: int) -> tuple[int, int]:
         """Gate window [w0, w1] (minutes) for committing minute c with minutes first..last cached.
@@ -412,6 +422,8 @@ class Chain:
         if trim > self.raw0:
             self.raw = self.raw[2 * (trim - self.raw0):].copy()
             self.raw0 = trim
+        if self.snips:                            # snippets are cut at commit time: hold the raw stream until then
+            self.keep.drop_before(self.next_commit * self.N - self.G)
         return out
 
     def push(self, iq: np.ndarray) -> list[dict]:
@@ -419,6 +431,8 @@ class Chain:
         if self.ended:
             raise RuntimeError("Chain.push after end")
         iq = np.asarray(iq, np.int16)
+        if self.snips:
+            self.keep.add(self.n, iq.copy())
         self.raw = np.concatenate([self.raw, iq]) if self.raw.size else iq.copy()
         self.n += iq.size // 2
         return self._advance(False)
@@ -1360,13 +1374,16 @@ class Daemon:
     def __init__(self, radio: rd.RadioSource, store: Store, align: str = "utc", minute_s: float = MINUTE_S,
                  history_min: int = HISTORY_MIN, lookahead_min: int = LOOKAHEAD_MIN, inline: bool = False,
                  notifier=None, duration_s: float | None = None, log=print, lock: RadioLock | None = None,
-                 warmup: bool = True, restore: bool = True):
+                 warmup: bool = True, restore: bool = True, snips: bool = False,
+                 keep_snip_days: int = sn.KEEP_DAYS):
         self.radio, self.store, self.align = radio, store, align
         self.fs = radio.fs
         self.minute_s = minute_s
         self.N = int(round(minute_s * self.fs))
         self.chain_kw = {"fs": self.fs, "minute_s": minute_s, "history_min": history_min,
-                         "lookahead_min": lookahead_min, "warmup": warmup}
+                         "lookahead_min": lookahead_min, "warmup": warmup, "snips": bool(snips)}
+        self.snip_store = sn.SnipStore(store.dir, self.fs, getattr(radio, "fc", rd.FC), keep_snip_days) \
+            if snips else None
         self.inline = inline
         self.alert = Alert(notifier or null_notifier)
         self.restored_minutes = 0
@@ -1584,7 +1601,12 @@ class Daemon:
                         "conf": bool(ev["conf"][i]), "conf_db": _r(ev["conf_db"][i], 2),
                         "coinc_hi": bool(ev["coinc_hi"][i]), "hum": bool(ev["hum"][i]),
                         "width_us": _r(ev["width_s"][i] * 1e6, 1), "floor_dbfs": _r(ev["floor_dbfs"][i], 2)})
-        self._write("events", evs, t_min)
+        wrote_events = self._write("events", evs, t_min)
+        sp = r.get("snips")
+        if sp is not None and self.snip_store is not None and wrote_events and len(sp["idx"]) \
+                and (self.store.free_gb is None or self.store.free_gb >= self.store.min_free_gb):
+            # only beside the events they join to, and never when the disk is under the raw-recording floor
+            self.snip_store.write(sn.records(sp, ev, seg.epoch), t_min)
         gap = self._gap_row(t_min, delta)
         if self._write("minutes", ([gap] if gap else []) + [rec], t_min):
             self.prev_end = t_min + float(row["dur_s"] or self.minute_s)
@@ -1671,6 +1693,9 @@ class Daemon:
                 "alert": self.alert.last or {"level": 0, "name": LEVELS[0], "status": "no_minutes_yet"},
                 "disk": {"free_gb": _r(self.store.free_gb, 2), "raw_recording": self.store.raw_on,
                          "jsonl_writing": self.store.jsonl_on, "warning": self.store.warning,
+                         "snips": None if self.snip_store is None else
+                         {"saved": self.snip_store.saved, "errors": self.snip_store.errors,
+                          "last_error": self.snip_store.last_error},
                          "write_errors": self.write_errors, "last_write_error": self.last_write_error,
                          "state_write_errors": self.state_write_errors,
                          "last_state_write_error": self.last_state_write_error,
@@ -1849,6 +1874,9 @@ def build_parser(ap: argparse.ArgumentParser | None = None) -> argparse.Argument
     ap.add_argument("--no-restore", action="store_true",
                     help="start the storm level from scratch instead of replaying the minute files")
     ap.add_argument("--raw", action="store_true", help="also record raw per-minute .cs16 (off by default)")
+    ap.add_argument("--no-snips", action="store_true",
+                    help="do not keep raw snippets of a sample of the events (snips/, about 27 MB a day)")
+    ap.add_argument("--keep-snip-days", type=int, default=sn.KEEP_DAYS)
     ap.add_argument("--keep-days", type=int, default=KEEP_DAYS)
     ap.add_argument("--keep-raw-days", type=int, default=KEEP_RAW_DAYS)
     ap.add_argument("--min-free-gb", type=float, default=MIN_FREE_GB)
@@ -1890,7 +1918,7 @@ def main(argv=None, args=None) -> int:
     d = Daemon(radio, store, align=align, history_min=args.history_min, lookahead_min=args.lookahead_min,
                inline=args.inline, notifier=command_notifier(args.notify_cmd) if args.notify_cmd else None,
                duration_s=args.duration, log=log, lock=lock, warmup=not args.no_warmup,
-               restore=not args.no_restore)
+               restore=not args.no_restore, snips=not args.no_snips, keep_snip_days=args.keep_snip_days)
     signal.signal(signal.SIGTERM, d.request_stop)
     signal.signal(signal.SIGINT, d.request_stop)
     log(f"live: radio {args.radio}, state dir {args.state_dir}, window {args.history_min}+1+{args.lookahead_min} min"

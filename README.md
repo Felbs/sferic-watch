@@ -679,16 +679,32 @@ bench:
 ## The panel
 
 ```bash
+python tools/storm_panel.py --live [state-dir]     # the live lightning page on the watcher's files
 python tools/storm_panel.py --session <session-dir>
-python tools/storm_panel.py --live [state-dir]     # the live watcher's minutes + storm level
-# -> http://127.0.0.1:8647
+# -> http://127.0.0.1:8647   (options: --port, --no-glm, --hide-home)
 ```
 
-Reads a storm-session directory from the older capture chain (per-leg JSON
-summaries + carrier `.npy` traces). File-reader only — it never touches
-the radio, so it coexists with any capture chain. Some of its panes (range
-history, jump banner) show the older chain's numbers, which engine v2 does
-not stand behind (see *Not built yet*).
+A file reader only: it never touches the radio, and it serves on 127.0.0.1.
+The live page replays the watcher's clicks (events.jsonl) at their real
+timing, about 2 minutes late because minutes are committed late, next to the
+storm level, the trust state in plain words and receiver health. It shows live
+GOES GLM flashes on a self-drawn map (Natural Earth outlines cached in
+`~/.cache/sferic-watch/`, no tile servers), flash counts per distance ring,
+the biggest flashes and a "megaflash watch", and a click <-> flash matcher
+with its chance rate measured by time-shifted controls (a match is only
+"likely"). Satellite data is fetched only while a page is open. The page also
+has the 12 h history (rate, two-band rate, mains buzz, NAA level), real raw
+click snippets, and a Learn section on the kinds of lightning. The kinds are
+background science; this station cannot tell them apart, and the page says
+so. The station position is used inside the panel for distances and sent only
+to `/home.json` for the map marker; every other response carries counts and
+bins of 250 km or wider. With `--hide-home`, `/home.json` is empty and
+`/glm.json` also drops day/night at the station, the ring counts, the
+nearest-flash bin, every distance bin and the click-to-flash links. The
+matcher's timing offset is fitted only from each flash's first light pulse and
+only when a spike stands above the floor on both sides; otherwise it stays 0. Endpoints are listed in the docstring of
+`tools/storm_panel.py`. The legacy jump banner remains, and engine v2 does
+not stand behind it (see *Not built yet*).
 
 ## The bench
 

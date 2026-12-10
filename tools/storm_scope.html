@@ -2,186 +2,1305 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>stormTuna</title>
+<title>stormTuna - live lightning lab</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root {
-    --bg:#06070c; --panel:#0c0e16; --edge:#1c2130; --ink:#dfe3f0;
-    --muted:#8189a3; --faint:#4a5168; --bolt:#ffd24d; --bolt-dim:rgba(255,210,77,.25);
-    --ok:#6ee7a0; --warn:#ffc966; --err:#ff7a76; --grid:rgba(255,210,77,.10);
+    --bg:#04050b; --panel:#0a0d19; --panel2:#0e1324; --edge:#1b2238; --ink:#e3e7f3;
+    --muted:#8a93ad; --faint:#8790ab; --dim:#555d78; --bolt:#ffd24d; --bolt-dim:rgba(255,210,77,.22);
+    --blue:#7cc7ff; --violet:#b48cff; --pink:#ff6bd6; --ok:#6ee7a0; --warn:#ffc966; --err:#ff7a76;
+    --grid:rgba(255,210,77,.10);
+    --mono: Consolas,"Cascadia Mono",Menlo,"DejaVu Sans Mono",monospace;
+    --sans: system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","DejaVu Sans",sans-serif;
   }
   * { box-sizing:border-box; margin:0; padding:0 }
-  body { background:var(--bg); color:var(--ink);
-         font:13px/1.5 Consolas,"Cascadia Mono",Menlo,monospace;
-         max-width:1100px; margin:0 auto; padding:18px }
-  h1 { font-size:16px; letter-spacing:.28em } h1 b{ color:var(--bolt) }
-  .sub { color:var(--muted); font-size:11px; margin-bottom:14px }
-  #alert { display:none; border:1px solid var(--err); color:var(--err);
-           background:var(--panel); padding:8px 14px; margin:10px 0;
-           letter-spacing:.06em }
-  #tiles { display:grid; grid-template-columns:repeat(5,1fr); gap:1px;
-           background:var(--edge); border:1px solid var(--edge); margin:12px 0 }
-  .tile { background:var(--panel); padding:10px 8px; text-align:center }
-  .tile .v { font-size:22px; font-weight:700 }
-  .tile .l { font-size:9px; letter-spacing:.14em; color:var(--muted); margin-top:2px }
-  .card { border:1px solid var(--edge); background:var(--panel);
-          margin:12px 0; padding:10px 14px }
-  .card h2 { font-size:11px; letter-spacing:.18em; color:var(--muted);
-             margin-bottom:8px }
-  .card .note { color:var(--faint); font-size:10.5px; margin-top:6px }
-  svg text { fill:var(--muted); font:10px Consolas,monospace }
-  footer { color:var(--faint); font-size:10px; margin-top:16px }
+  html { scroll-behavior:smooth }
+  body { background:var(--bg); color:var(--ink); font:14px/1.55 var(--sans);
+         background-image: radial-gradient(1200px 500px at 70% -200px, rgba(124,199,255,.09), transparent),
+                           radial-gradient(900px 400px at 10% -150px, rgba(180,140,255,.08), transparent); }
+  .wrap { max-width:1280px; margin:0 auto; padding:16px 18px 40px }
+  a { color:var(--blue) }
+  .mono, .num { font-family:var(--mono) }
+  header.top { display:flex; flex-wrap:wrap; align-items:center; gap:14px 22px; padding:6px 0 10px }
+  .logo { display:flex; align-items:center; gap:10px }
+  .logo h1 { font:700 19px/1 var(--mono); letter-spacing:.24em } .logo h1 b { color:var(--bolt) }
+  .logo .tag { color:var(--muted); font-size:12.5px; max-width:520px }
+  .pills { display:flex; gap:8px; flex-wrap:wrap; margin-left:auto }
+  .pill { border:1px solid var(--edge); background:var(--panel); border-radius:999px; padding:3px 11px;
+          font:12px var(--mono); color:var(--muted); white-space:nowrap }
+  .pill b { color:var(--ink); font-weight:600 }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--faint); margin-right:6px;
+         vertical-align:middle }
+  .dot.ok { background:var(--ok); box-shadow:0 0 8px var(--ok) } .dot.warn { background:var(--warn) }
+  .dot.err { background:var(--err); box-shadow:0 0 8px var(--err) }
+  nav.jump { display:flex; gap:6px; flex-wrap:wrap; margin:2px 0 12px }
+  nav.jump a { text-decoration:none; color:var(--muted); border:1px solid var(--edge); padding:4px 12px;
+               border-radius:7px; font-size:12.5px; background:var(--panel) }
+  nav.jump a:hover { color:var(--bolt); border-color:var(--bolt-dim) }
+  #alert { display:none; border:1px solid var(--err); color:var(--err); background:rgba(255,122,118,.07);
+           padding:9px 14px; margin:8px 0; font:13px var(--mono); letter-spacing:.03em; border-radius:8px }
+  #dyk { display:flex; align-items:center; gap:12px; border:1px solid var(--edge); border-radius:10px;
+         background:linear-gradient(90deg, rgba(255,210,77,.08), transparent 60%); padding:8px 14px; margin:6px 0 14px;
+         min-height:42px }
+  #dyk .k { font:700 11px var(--mono); letter-spacing:.16em; color:var(--bolt); white-space:nowrap }
+  #dyk .t { transition:opacity .5s } #dyk .t.fade { opacity:0 }
+  #dyk a { font-size:11px; color:var(--faint); margin-left:6px }
+  section { margin:22px 0 }
+  section > h2 { font:700 13px var(--mono); letter-spacing:.2em; color:var(--bolt); margin:0 0 4px }
+  section > .lede { color:var(--muted); max-width:900px; margin-bottom:12px }
+  .card { border:1px solid var(--edge); background:var(--panel); border-radius:12px; padding:12px 14px }
+  .card h3 { font:700 11.5px var(--mono); letter-spacing:.16em; color:var(--muted); margin-bottom:8px }
+  .card .note, .note { color:var(--faint); font-size:12.5px; margin-top:6px }
+  .grid2 { display:grid; grid-template-columns: minmax(0,1.65fr) minmax(0,1fr); gap:14px }
+  .grid3 { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:14px }
+  .grid2b { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:14px }
+  @media (max-width:980px){ .grid2,.grid3,.grid2b { grid-template-columns: minmax(0,1fr) } }
+  svg text { fill:var(--muted); font:10.5px var(--mono) }
+
+  /* LIVE NOW */
+  .skybox { position:relative; border-radius:12px; overflow:hidden; border:1px solid var(--edge); background:#02030a }
+  #sky { display:block; width:100%; height:330px }
+  .skyhud { position:absolute; inset:0; pointer-events:none; padding:12px 16px; display:flex; flex-direction:column;
+            justify-content:space-between }
+  .skykey { font:11px var(--mono); color:#aab3cc; text-shadow:0 1px 3px #000; margin-top:3px }
+  .skykey i { font-style:normal; color:#f4f7ff } .skykey u { text-decoration:none; color:#b48cff } .skykey s { text-decoration:none; color:#ff7a76 }
+  .skyhud .row { display:flex; justify-content:space-between; align-items:flex-start; gap:10px }
+  .big { font:700 54px/1 var(--mono); color:#fff; text-shadow:0 0 18px rgba(255,210,77,.55) }
+  .bigl { font:600 11px var(--mono); letter-spacing:.16em; color:var(--muted) }
+  .hudr { text-align:right; font:12px var(--mono); color:var(--muted) }
+  .hudr b { color:var(--ink) }
+  .lastclick { font:12.5px var(--mono); color:#cfd6ea; text-shadow:0 1px 3px #000 }
+  .replaytag { display:inline-block; font:600 11px var(--mono); color:#05060d; background:var(--bolt); padding:2px 8px;
+               border-radius:5px; letter-spacing:.06em }
+  .stripbox { margin-top:10px; border:1px solid var(--edge); border-radius:10px; background:#05070f; position:relative }
+  #strip { display:block; width:100%; height:112px }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:var(--muted); margin-top:6px; align-items:center }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px }
+  button, .btn { font:600 12px var(--sans); color:var(--ink); background:var(--panel2); border:1px solid var(--edge);
+                 border-radius:8px; padding:6px 12px; cursor:pointer }
+  button:hover { border-color:var(--bolt); color:var(--bolt) }
+  button.on { background:var(--bolt); color:#111; border-color:var(--bolt) }
+  #tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin:12px 0 0 }
+  @media (max-width:720px){ #tiles .tile:last-child { grid-column:span 2 } }
+  .tile { background:var(--panel); border:1px solid var(--edge); border-radius:10px; padding:9px 8px; text-align:center }
+  .tile .v { font:700 24px var(--mono) }
+  .tile .l { font:600 9.5px var(--mono); letter-spacing:.13em; color:var(--muted); margin-top:2px }
+  .tile .s { font-size:11px; color:var(--faint) }
+  .levelname { font:800 30px var(--mono); letter-spacing:.12em }
+  .lv0 { color:var(--ok) } .lv1 { color:var(--warn) } .lv2 { color:#ff9b4d } .lv3 { color:var(--err) }
+  .lvblind { color:var(--violet) }
+  .explain { font-size:13px; color:#c9cfe0 } .explain p { margin:6px 0 }
+  .reason { border-left:3px solid var(--warn); padding:4px 10px; margin:6px 0; background:rgba(255,201,102,.05);
+            border-radius:0 6px 6px 0; font-size:12.8px }
+  .reason.good { border-color:var(--ok); background:rgba(110,231,160,.05) }
+  .reason.bad { border-color:var(--err); background:rgba(255,122,118,.05) }
+  table.kv { width:100%; border-collapse:collapse; font-size:12.5px }
+  table.kv td { padding:3px 4px; border-bottom:1px solid rgba(27,34,56,.6); vertical-align:top }
+  table.kv td:first-child { color:var(--muted) } table.kv td.v { font-family:var(--mono); text-align:right }
+  details.why summary { cursor:pointer; color:var(--blue); font-size:12.5px; margin-top:6px }
+  .gloss { border-bottom:1px dotted var(--faint); cursor:help }
+  .backlink { font-size:12.5px; display:inline-block; margin-top:10px; cursor:pointer }
+
+  /* MAP */
+  .mapbox { position:relative; border:1px solid var(--edge); border-radius:12px; overflow:hidden; background:#030611 }
+  #map { display:block; width:100%; height:590px; cursor:grab }
+  #map:active { cursor:grabbing }
+  @media (max-width:720px){ #map { height:420px } }
+  .zoom { position:absolute; top:10px; right:10px; display:flex; flex-direction:column; gap:4px }
+  .zoom button { background:rgba(10,13,25,.85); width:32px; height:32px; padding:0; font-size:17px }
+  .maptools { position:absolute; top:10px; left:10px; display:flex; gap:6px; flex-wrap:wrap }
+  .maptools button { background:rgba(10,13,25,.85); font-size:11.5px; padding:5px 10px }
+  .maptools button.on { background:var(--bolt); color:#111 }
+  .mapnote { position:absolute; bottom:8px; left:10px; right:10px; font:11px var(--mono); color:var(--muted);
+             text-shadow:0 1px 2px #000; pointer-events:none }
+  #tip { position:absolute; pointer-events:none; display:none; background:rgba(5,7,15,.94); border:1px solid var(--edge);
+         border-radius:8px; padding:7px 10px; font:11.5px var(--mono); color:var(--ink); max-width:260px; z-index:5 }
+  .maplegend { display:flex; flex-wrap:wrap; gap:12px; font-size:12px; color:var(--muted); margin-top:8px; align-items:center }
+  .agebar { width:160px; height:10px; border-radius:4px;
+            background:linear-gradient(90deg,#fff7c2,#ffd24d 15%,#ff8a3d 45%,#d9425b 75%,#6b2a64) }
+  table.rings { width:100%; border-collapse:collapse; font-size:12.5px }
+  table.rings th { text-align:left; font:600 10px var(--mono); letter-spacing:.1em; color:var(--muted); padding:3px 4px;
+                   border-bottom:1px solid var(--edge) }
+  table.rings td { padding:4px; border-bottom:1px solid rgba(27,34,56,.6); font-family:var(--mono) }
+  table.rings td:first-child { font-family:var(--sans) }
+  .bar { height:6px; border-radius:3px; background:var(--bolt); min-width:1px }
+  .bigflash { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+  .bf { border:1px solid var(--edge); border-radius:9px; padding:7px 9px; background:var(--panel2); cursor:pointer }
+  .bf:hover { border-color:var(--bolt-dim) }
+  .bf .k { font:600 9.5px var(--mono); letter-spacing:.12em; color:var(--muted) }
+  .bf .v { font:700 17px var(--mono) } .bf .s { font-size:11.5px; color:var(--faint) }
+  .mega { border:1px solid rgba(255,107,214,.4); background:rgba(255,107,214,.05); border-radius:10px; padding:9px 11px;
+          margin-top:10px }
+  .mega .rec { color:var(--ink); font-size:12.5px; margin-top:6px }
+  .mega h4 { font:700 11px var(--mono); letter-spacing:.14em; color:var(--pink); margin-bottom:4px }
+  .meter { height:9px; background:#141a2e; border-radius:5px; overflow:hidden; margin:4px 0 }
+  .meter i { display:block; height:100%; background:linear-gradient(90deg,var(--pink),var(--bolt)) }
+
+  /* MATCHER */
+  .bignums { display:flex; gap:10px; flex-wrap:wrap }
+  .bn { flex:1 1 120px; border:1px solid var(--edge); border-radius:10px; padding:8px 10px; background:var(--panel2) }
+  .bn .v { font:700 26px var(--mono) } .bn .l { font-size:11.5px; color:var(--muted) }
+  .matchlist { font:12px var(--mono); max-height:300px; overflow:auto }
+  .mrow { display:grid; grid-template-columns: 92px 1fr; gap:8px; padding:5px 2px; border-bottom:1px solid rgba(27,34,56,.6) }
+  .mrow .w { color:var(--blue) } .mrow.new { animation: glow 2.5s ease-out }
+  @keyframes glow { from { background:rgba(124,199,255,.25) } to { background:transparent } }
+  .likely { color:#05060d; background:var(--blue); border-radius:4px; padding:0 5px; font-weight:700; font-size:10.5px }
+
+  /* LEARN */
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px }
+  .tabs button { font-size:12.5px }
+  .tabpanel { display:none } .tabpanel.show { display:block }
+  .kinds { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:10px }
+  .kind { border:1px solid var(--edge); border-radius:12px; background:var(--panel); cursor:pointer; overflow:hidden;
+          transition:transform .15s, border-color .15s }
+  .kind:hover { transform:translateY(-2px); border-color:var(--bolt-dim) }
+  .kind.sel { border-color:var(--bolt); box-shadow:0 0 0 1px var(--bolt) inset }
+  .kind svg { display:block; width:100%; height:auto; background:linear-gradient(#0b1430,#050812) }
+  .kind .nm { padding:7px 10px 9px; font-weight:600; font-size:13px }
+  .kind .badge { float:right }
+  .badge { font:700 9.5px var(--mono); letter-spacing:.08em; padding:1px 6px; border-radius:4px; white-space:nowrap }
+  .b-no { background:rgba(255,122,118,.16); color:var(--err) } .b-part { background:rgba(255,201,102,.16); color:var(--warn) }
+  .b-yes { background:rgba(110,231,160,.16); color:var(--ok) }
+  .detail { margin-top:12px; border:1px solid var(--bolt-dim); border-radius:12px; background:var(--panel);
+            display:grid; grid-template-columns:minmax(0,320px) minmax(0,1fr); gap:16px; padding:14px }
+  @media (max-width:820px){ .detail { grid-template-columns:minmax(0,1fr) } }
+  .detail svg { width:100%; height:auto; border-radius:10px; background:linear-gradient(#0b1430,#050812) }
+  .detail h4 { font-size:18px; margin-bottom:6px }
+  .fact { margin:7px 0 } .fact b { display:block; font:700 10.5px var(--mono); letter-spacing:.13em; color:var(--muted) }
+  .fact.station { border:1px dashed var(--edge); border-radius:8px; padding:7px 10px; background:var(--panel2) }
+  .src { font-size:11px; color:var(--faint); margin-top:8px } .src a { color:var(--faint); margin-right:8px }
+  .infocards { display:grid; grid-template-columns:repeat(auto-fill,minmax(270px,1fr)); gap:10px }
+  .ic { border:1px solid var(--edge); border-radius:12px; background:var(--panel); padding:11px 13px }
+  .ic h4 { font-size:14px; margin-bottom:5px; color:#fff }
+  .ic p { font-size:13px; color:#c9cfe0 } .ic .ff { font-size:12.5px; color:var(--bolt); margin-top:6px }
+  .ic.hl { border-color:var(--bolt) }
+  .bgtag { font:600 10px var(--mono); letter-spacing:.1em; color:var(--faint); border:1px solid var(--edge);
+           border-radius:4px; padding:1px 6px; margin-left:6px; vertical-align:2px }
+  .counter { font:700 34px var(--mono); color:var(--bolt) }
+  input[type=number] { background:var(--panel2); border:1px solid var(--edge); color:var(--ink); border-radius:7px;
+                       padding:6px 8px; width:90px; font:600 15px var(--mono) }
+  .honest { display:grid; grid-template-columns:1fr 1fr; gap:14px }
+  @media (max-width:820px){ .honest { grid-template-columns:1fr } }
+  .honest ul { margin:4px 0 0 18px } .honest li { margin:4px 0; font-size:13px; color:#c9cfe0 }
+  .honest .can h3 { color:var(--ok) } .honest .cannot h3 { color:var(--err) }
+  footer { color:var(--faint); font-size:11.5px; margin-top:22px; font-family:var(--mono) }
+  #tlesvg text, #wgsvg text, #ruler text { font-size:8px }
+  .tle-g { transition: opacity .2s } .tle-dim .tle-g { opacity:.25 } .tle-dim .tle-g.hl { opacity:1 }
 </style>
 </head>
 <body>
-<h1>STORM<b>TUNA</b></h1>
-<div class="sub">lightning is the transmitter we don't own &mdash;
-  rate &middot; range &middot; the ionosphere's flinch</div>
+<div class="wrap">
+<header class="top">
+  <div class="logo">
+    <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><path d="M19 2 6 19h8l-3 13 14-18h-8z" fill="#ffd24d"/></svg>
+    <div><h1>STORM<b>TUNA</b></h1>
+      <div class="tag">A home radio listening to lightning thousands of km away, side by side with NOAA's lightning
+        satellite. Learn what you're hearing, and what it might be.</div></div>
+  </div>
+  <div class="pills">
+    <span class="pill" id="p_watch"><span class="dot"></span>watcher <b>&ndash;</b></span>
+    <span class="pill" id="p_delay">replay <b>&ndash;</b></span>
+    <span class="pill" id="p_sat">satellite <b>&ndash;</b></span>
+    <span class="pill" id="p_sun">sky at the station <b>&ndash;</b></span>
+  </div>
+</header>
+<nav class="jump">
+  <a href="#live">Live now</a><a href="#where">Where is it?</a><a href="#matcher">Click &harr; flash</a>
+  <a href="#history">History &amp; the ionosphere</a><a href="#learn">Learn: kinds of lightning</a>
+  <a href="#honest">What this station can &amp; can't know</a>
+</nav>
 <div id="alert"></div>
-<div id="tiles">
-  <div class="tile"><div class="v" id="t_rate">&ndash;</div><div class="l">IMPULSES/MIN</div></div>
-  <div class="tile"><div class="v" id="t_sky">&ndash;</div><div class="l">SKY %</div></div>
-  <div class="tile"><div class="v" id="t_tweeks">&ndash;</div><div class="l">TWEEKS</div></div>
-  <div class="tile"><div class="v" id="t_h">&ndash;</div><div class="l">CEILING KM</div></div>
-  <div class="tile"><div class="v" id="t_leg">&ndash;</div><div class="l">LAST LEG</div></div>
+<div id="dyk"><span class="k">DID YOU KNOW?</span><span class="t" id="dyk_t">&hellip;</span></div>
+
+<!-- ======================================================== LIVE NOW -->
+<section id="live">
+  <h2>LIVE NOW &mdash; THE SKY, AS THE RADIO HEARS IT</h2>
+  <p class="lede">Every flash below is one real radio click picked up by the station's antenna: many, but not all,
+    are <b>sferics</b> from lightning. Each is played back at the exact moment it was heard. The watcher checks each minute before it writes it down, so the
+    clicks arrive in batches about a minute or two late. The page waits and <b>replays them at their true
+    timing</b>, a couple of minutes behind real time.</p>
+  <div class="grid2">
+    <div>
+      <div class="skybox">
+        <canvas id="sky"></canvas>
+        <div class="skyhud">
+          <div class="row">
+            <div><div class="big" id="cpm">&ndash;</div><div class="bigl">CLICKS IN THE REPLAYED LAST 60 S</div></div>
+            <div class="hudr"><span class="replaytag" id="replaytag">REPLAY</span><br>
+              <span id="replaytxt">waiting for clicks&hellip;</span><br>
+              two-band: <b id="cpm2">&ndash;</b> &middot; confirmed: <b id="cpmc">&ndash;</b></div>
+          </div>
+          <div><div class="lastclick" id="lastclick"></div>
+            <div class="skykey"><i>bolt</i> = two-band or confirmed click &middot; <u>flicker</u> = low band only &middot;
+              <s>red tick</s> = low-band click in a house-hum block (not drawn as lightning)</div></div>
+        </div>
+      </div>
+      <div class="stripbox"><canvas id="strip"></canvas></div>
+      <div class="legend">
+        <span><span class="sw" style="background:#f4f7ff"></span>two-band click (also a sharp peak at 16-30 kHz)</span>
+        <span><span class="sw" style="background:#7cc7ff"></span>confirmed (16-30 kHz energy)</span>
+        <span><span class="sw" style="background:#9c7ad6"></span>low band only</span>
+        <span><span class="sw" style="background:#ff7a76;height:3px"></span>mains-hum block</span>
+        <span style="margin-left:auto"><button id="hear" title="Plays a soft click for every replayed sferic">&#9835; Hear it</button></span>
+      </div>
+      <div class="note">Taller tick = louder click (dB over the noise floor). The bolts are decoration: their look
+        comes only from how loud the click was, and only clicks with energy above 16 kHz get a bolt. <b>The radio cannot tell what kind of lightning made a click, or which
+        way it came from.</b> Loud two-band clicks are the ones most likely to be lightning.</div>
+    </div>
+    <div class="card">
+      <h3>STORM LEVEL</h3>
+      <div class="levelname" id="lvname">&ndash;</div>
+      <svg id="gauge" viewBox="0 0 400 92" preserveAspectRatio="xMidYMid meet" width="100%"></svg>
+      <div class="explain" id="lvtext"></div>
+      <details class="why"><summary>How the storm level works</summary>
+        <div class="explain"><p>The watcher counts <b>two-band clicks</b> (a click at 2-16 kHz with a matching peak at
+          16-30 kHz within half a millisecond of each other: a broadband crack, like lightning), takes away what two unrelated
+          noise trains would give by chance, and takes the median of the last 10 minutes.</p>
+          <p>It compares that with the <b>usual rate</b>: the same hour on the previous 7 days when there is enough
+          history (distant storms come in louder at night), otherwise the median of the last 6 hours. The level goes up to ACTIVE, STORM and SEVERE at 3&times;, 6&times; and 12&times; the usual rate
+          (and at least 30, 60 and 150 a minute) held for 3 minutes, and goes back down after 15 calmer minutes.
+          It is a <b>relative</b> alarm ("much more lightning than usual"), not a distance.</p></div></details>
+    </div>
+  </div>
+  <div id="tiles">
+    <div class="tile" title="counted by the watcher for its last finished minute, after the mains-hum gate. The big number in the sky above is a rolling count of the replay, so the two can differ."><div class="v" id="t_rate">&ndash;</div><div class="l">CLICKS/MIN</div><div class="s" id="t_rates">last checked minute, after the hum gate</div></div>
+    <div class="tile" title="two-band clicks per minute, after removing the clicks that would line up by accident"><div class="v" id="t_two">&ndash;</div><div class="l">TWO-BAND/MIN</div><div class="s">after removing chance lineups</div></div>
+    <div class="tile" title="clicks that also carry energy at 16-30 kHz"><div class="v" id="t_conf">&ndash;</div><div class="l">CONFIRMED/MIN</div><div class="s">16-30 kHz too</div></div>
+    <div class="tile" title="share of clicks that are NOT in the 120 Hz house-power rhythm, corrected for chance (pure sky reads 100)"><div class="v" id="t_sky">&ndash;</div><div class="l">SKY %</div><div class="s">not in the house-power rhythm</div></div>
+    <div class="tile"><div class="v" id="t_leg">&ndash;</div><div class="l">LAST MINUTE (UTC)</div><div class="s">newest minute the watcher has checked</div></div>
+  </div>
+  <div class="grid2" style="margin-top:14px">
+    <div class="card"><h3>CAN WE TRUST THIS MINUTE?</h3><div class="explain" id="trust"></div></div>
+    <div class="card"><h3>RECEIVER HEALTH</h3><div class="explain" id="healthsum"></div>
+      <details class="why"><summary>Receiver health (for the technically curious)</summary><table class="kv" id="health"></table></details></div>
+  </div>
+</section>
+
+<!-- ======================================================== WHERE -->
+<section id="where">
+  <h2>WHERE IS IT? &mdash; LIGHTNING SEEN FROM SPACE</h2>
+  <p class="lede">Our radio has one antenna, so it hears lightning but can't point at it. NOAA's <b>GOES</b> weather
+    satellite carries a <b>Geostationary Lightning Mapper</b>, a camera that takes 500 pictures a second from 36,000 km
+    up and catches the flashes of light. The dots are real flashes from NOAA's public data. They <b>pop up on the same
+    replay clock</b> as the radio clicks above, so you can watch both together.</p>
+  <div class="grid2">
+    <div>
+      <div class="mapbox">
+        <canvas id="map"></canvas>
+        <div class="maptools">
+          <button id="v_sat">Whole satellite view</button>
+          <button id="v_home">Near the station</button>
+          <button id="v_hidehome" title="Hide the station marker and rings (for sharing screenshots)">Hide station</button>
+          <button id="v_night" class="on">Night side</button>
+        </div>
+        <div class="zoom"><button id="z_in" title="zoom in">+</button><button id="z_out" title="zoom out">&minus;</button></div>
+        <div id="tip"></div>
+        <div class="mapnote" id="mapnote">loading map&hellip;</div>
+      </div>
+      <div class="maplegend">
+        <span>flash age:</span><span class="agebar"></span><span class="mono" style="font-size:11px">new &rarr; 30 min</span>
+        <span>dot size = area lit</span>
+        <span><span class="sw" style="background:transparent;border:2px solid #ff6bd6;border-radius:50%"></span>megaflash watch</span>
+        <span><span class="sw" style="background:transparent;border:2px solid #7cc7ff;border-radius:50%"></span>likely source of a click</span>
+        <span id="maphelp">drag to pan &middot; Ctrl+wheel or +/&minus; to zoom &middot; hover a dot</span>
+      </div>
+    </div>
+    <div>
+      <div class="card">
+        <h3>FLASHES BY DISTANCE FROM THE STATION</h3>
+        <div id="rings"></div>
+        <div class="note" id="ringnote"></div>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h3>BIGGEST FLASHES IN VIEW (LAST 30 MIN)</h3>
+        <div class="bigflash" id="biggest"></div>
+        <div class="mega" id="megabox"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================== MATCHER -->
+<section id="matcher">
+  <h2>CLICK &harr; FLASH: WHICH FLASH DID WE HEAR?</h2>
+  <p class="lede">A click and a satellite flash can be paired by <b>timing</b>. This station's own fit against the
+    satellite gives 3.75 ms of extra delay for every 1,000 km (an effective 0.89&times; the speed of light for how our
+    detector triggers; the radio waves themselves travel at nearly the speed of light). So if a flash 1,500 km away
+    happened at a certain instant, its click should reach us about 5.6 ms later, plus a small timing offset of the
+    receiver, fitted live when the data allow. When a strong click lands within &plusmn;8.5 ms of that prediction, the
+    flash is a <b>likely</b> source. It is never certain, because some clicks
+    line up with a flash by pure luck. To measure that luck, the page re-runs the same test with the satellite clock
+    deliberately shifted by 5 to 58 seconds.</p>
+  <div class="grid2">
+    <div class="card">
+      <h3>RIGHT NOW (LAST 30 MINUTES, FLASHES WITHIN 2,000 KM)</h3>
+      <div class="bignums" id="mnums"></div>
+      <div class="explain" id="mtext" style="margin-top:8px"></div>
+      <h3 style="margin-top:12px">TIMING HISTOGRAM: CLICK TIME MINUS PREDICTED ARRIVAL</h3>
+      <svg id="laghist" width="100%" height="170"></svg>
+      <div class="note" id="histnote">Every bar counts click-and-flash pairs (each flash's first light pulse) by how far
+        apart their timing is once the travel time is taken out. Luck gives a low, roughly even floor (it can tilt when
+        flashes bunch up in time). Lightning the radio really heard piles up in a spike at the receiver's timing
+        offset. The shaded band is the &plusmn;8.5 ms match window.</div>
+    </div>
+    <div class="card">
+      <h3>RECENT LIKELY SOURCES</h3>
+      <div class="matchlist" id="mlist"></div>
+      <div class="note"><span id="mchancenote">Distances are given only as wide bins. A single match can still be
+        luck.</span> A click with no match is not "fake". The satellite misses
+        weak and low flashes (more by day), and the radio hears big strokes from far beyond 2,000 km.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================== HISTORY -->
+<section id="history">
+  <h2>HISTORY &mdash; THE LAST 12 HOURS</h2>
+  <p class="lede" id="histlede">&nbsp;</p>
+  <div class="grid2b">
+    <div class="card">
+      <h3>INTENSITY &mdash; CLICKS PER MINUTE</h3>
+      <svg id="rate" width="100%" height="160"></svg>
+      <div class="note">one point per minute of gated clicks; hollow = not trusted.</div>
+    </div>
+    <div class="card">
+      <h3>TWO-BAND CLICKS PER MINUTE (WHAT THE STORM LEVEL COUNTS)</h3>
+      <svg id="twoband" width="100%" height="160"></svg>
+      <div class="note">yellow: two-band clicks per minute minus the chance rate. Dashed: the current "usual" baseline
+        and the ACTIVE threshold (3&times; usual, at least 30/min).</div>
+    </div>
+    <div class="card">
+      <h3>MAINS BUZZ METER &mdash; HOUSE WIRING VS SKY</h3>
+      <svg id="buzz" width="100%" height="160"></svg>
+      <div class="note">Comb share (yellow) is the share of gaps between clicks that fit the 120 Hz rhythm of
+        household power. Pure sky gives about 0.144 by chance (green line). Above 0.25 (red) the minute is not
+        trusted. Blue: share of the minute blanked by the mains gate.</div>
+    </div>
+    <div class="card">
+      <h3>IONOSPHERE WATCH &mdash; NAVY STATION NAA, 24.0 kHz</h3>
+      <svg id="naa" width="100%" height="160"></svg>
+      <div class="note">NAA in Cutler, Maine sends to submarines on 24.0 kHz. Its signal reaches us by bouncing under
+        the <b>ionosphere</b>, so it works as a thermometer for the sky. Around sunrise and sunset along the path it
+        often fades 10 to 25 dB as the D layer changes from its day height (about 70 km) to its night height (about
+        85 km). A sudden step that doesn't follow the sun usually means the receiver changed, not the sky.</div>
+    </div>
+  </div>
+  <div class="card" style="margin-top:14px">
+    <h3>WHAT DOES A CLICK LOOK LIKE? (A REAL 4 MS RECORDING)</h3>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+      <button data-snip="0" class="on">two-band click</button><button data-snip="1">confirmed</button>
+      <button data-snip="2">low band only</button><span class="note" id="snipinfo" style="margin:4px 0 0 8px"></span>
+    </div>
+    <div class="grid2b">
+      <svg id="snipwave" width="100%" height="160"></svg>
+      <svg id="snipspec" width="100%" height="160"></svg>
+    </div>
+    <div class="note">Left: the radio signal around the click (mains hum below 1.5 kHz, the Navy carriers near 24-25 kHz and the receiver's DC tone are filtered out of the waveform, for display only; the spectrum keeps them, so you can see NAA as the purple bar)
+      and its envelope. Right: where its energy sits in frequency. A lightning sferic is a broadband crack. Its
+      energy is usually strongest around 5 to 10 kHz and reaches across the whole 2-30 kHz window. Machine pulses and
+      mains spikes are often narrower. These are raw examples, <b>not a classifier</b>: the watcher's three kinds are
+      evidence tags, not lightning types.</div>
+  </div>
+</section>
+
+<!-- ======================================================== LEARN -->
+<section id="learn">
+  <h2>LEARN &mdash; THE MANY KINDS OF LIGHTNING</h2>
+  <p class="lede">This section is <b>background science</b> from NOAA, NASA, the WMO and others, not measurements
+    from this station. Click a card to explore. Every card also says honestly whether this one-antenna station can
+    tell that kind apart (mostly it can't, and here's why).</p>
+  <div class="tabs" id="tabs">
+    <button data-tab="kinds" class="on">Kinds of lightning</button>
+    <button data-tab="above">Above the storm</button>
+    <button data-tab="radio">The radio side</button>
+    <button data-tab="world">Where lightning happens</button>
+    <button data-tab="safety">Staying safe</button>
+  </div>
+  <div class="tabpanel show" id="tab-kinds">
+    <div class="kinds" id="kinds"></div>
+    <div class="detail" id="kdetail"></div>
+  </div>
+  <div class="tabpanel" id="tab-above">
+    <div class="grid2">
+      <div class="card"><h3>HOW HIGH DO THEY GO? (APPROXIMATE)</h3><div id="tlesvg"></div>
+        <div class="note">Hover or tap a card to light it up on the diagram. Heights vary between sources.</div></div>
+      <div class="infocards" id="tles"></div>
+    </div>
+  </div>
+  <div class="tabpanel" id="tab-radio">
+    <div class="grid2">
+      <div class="card"><h3>THE EARTH-IONOSPHERE WAVEGUIDE</h3>
+        <div style="margin-bottom:6px"><button id="wg_day">Day</button> <button id="wg_night" class="on">Night</button></div>
+        <div id="wgsvg"></div><div class="explain" id="wgtext"></div></div>
+      <div class="card"><h3>THE VLF DIAL: WHAT LIVES WHERE (0-32 kHz)</h3><div id="ruler"></div>
+        <div class="note">The station listens from about 2 to 30 kHz. Humans hear up to about 15-20 kHz, so many of
+          these are sounds you could hear on a VLF receiver.</div></div>
+    </div>
+    <div class="infocards" id="radiocards" style="margin-top:12px"></div>
+  </div>
+  <div class="tabpanel" id="tab-world">
+    <div class="grid3" style="margin-bottom:12px">
+      <div class="card"><h3>SINCE YOU OPENED THIS PAGE</h3><div class="counter" id="earthcount">0</div>
+        <div class="note">lightning flashes on Earth (at about 44 per second, the satellite average). Your radio
+          hears only a tiny, lucky part of them.</div></div>
+      <div class="card"><h3>WHAT GOES IS SEEING NOW</h3><div class="counter" id="glmrate">&ndash;</div>
+        <div class="note" id="glmratenote">flashes per second in the satellite's view (part of the globe only).</div></div>
+      <div class="card"><h3>LAND VS OCEAN</h3><svg viewBox="0 0 220 60" width="100%"><rect x="0" y="12" width="200" height="22" rx="4" fill="#ffd24d"/><rect x="200" y="12" width="20" height="22" rx="4" fill="#7cc7ff"/><text x="4" y="50">land &asymp; 10</text><text x="160" y="50">ocean 1</text></svg>
+        <div class="note">Sun-heated land drives stronger updrafts that build more charge.</div></div>
+    </div>
+    <div class="infocards" id="worldcards"></div>
+  </div>
+  <div class="tabpanel" id="tab-safety">
+    <div class="grid2">
+      <div class="card"><h3>FLASH-TO-BANG CALCULATOR</h3>
+        <p class="explain">Count the seconds from the flash to the thunder:</p>
+        <div style="display:flex;gap:10px;align-items:center;margin:8px 0">
+          <input type="number" id="fb_s" min="0" max="120" value="12"> <span>seconds</span></div>
+        <div class="counter" id="fb_out" style="font-size:24px">&ndash;</div>
+        <div class="explain" id="fb_adv"></div></div>
+      <div class="infocards" id="safetycards"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================== HONEST -->
+<section id="honest">
+  <h2>WHAT THIS STATION CAN AND CAN'T KNOW</h2>
+  <div class="honest">
+    <div class="card can"><h3>IT CAN</h3><ul>
+      <li>Count radio clicks, many of them from lightning, from nearby storms out to thousands of km away, through the
+        Earth-ionosphere waveguide. Some clicks are not lightning at all (house wiring, machines).</li>
+      <li>Say when there is <b>much more</b> lightning than usual for this time of day (the storm level).</li>
+      <li>Hear most GOES flashes within about 500 km (measured on one storm), about half at 500-1000 km, and mostly
+        only the big ones beyond that.</li>
+      <li>Notice when house wiring or a machine is drowning the sky, and say so instead of crying "storm".</li>
+      <li>Watch the ionosphere breathe through the Navy's NAA signal.</li>
+    </ul></div>
+    <div class="card cannot"><h3>IT CAN'T</h3><ul>
+      <li><b>Point at a storm.</b> One loop antenna has no direction finding. All positions and distances on this page
+        come from NOAA's satellite, not from our radio.</li>
+      <li><b>Tell what kind of lightning</b> made a click (cloud-to-ground or in-cloud, positive or negative). The kinds
+        in the Learn section are taught, not detected.</li>
+      <li>Say for sure which flash made a click. Pairings are "likely", with a chance rate shown next to them.</li>
+      <li>Work in real time. Clicks are about 1 to 2 minutes late, and the satellite about 1 minute.</li>
+      <li>Keep you safe. <b>Use your eyes, your ears and official warnings.</b> When thunder roars, go indoors.</li>
+    </ul></div>
+  </div>
+</section>
+<footer id="foot">waiting for data &hellip;</footer>
 </div>
-<div class="card">
-  <h2>INTENSITY &mdash; impulses/min per leg</h2>
-  <svg id="rate" width="100%" height="150"></svg>
-  <div class="note">solid marks = sky-dominated legs; hollow = mains-suspect
-    (power-line comb &gt; 50%). A sudden 2&times; jump is the severe-weather
-    precursor &mdash; the banner fires on it.</div>
-</div>
-<div class="card">
-  <h2>RANGE &mdash; tweek dispersion distances (km) per leg</h2>
-  <svg id="range" width="100%" height="150"></svg>
-  <div class="note">one loop antenna = honest range only, no bearing.
-    Distances need dispersion, so these are the DISTANT strokes; the local
-    cell shows in rate, not here.</div>
-</div>
-<div class="card">
-  <h2>IONOSPHERE WATCH &mdash; VLF carriers, latest leg
-    <span id="tracestamp"></span></h2>
-  <svg id="carriers" width="100%" height="170"></svg>
-  <div class="note">NAA 24.0 (solid) / NLK 24.8 / NML 25.2 kHz. A step
-    time-aligned with a strong sferic = an Early VLF event: lightning
-    denting the D-layer over the path. Candidates are hunted offline at
-    2 ms resolution.</div>
-</div>
-<footer id="foot">waiting for session data &hellip;</footer>
+
+<script type="application/json" id="learn-data">
+{"kinds":[{"id": "intracloud", "name": "In-cloud (intracloud, IC) lightning", "what": "A spark between the positive and negative charge regions inside one thundercloud. It often lights the whole cloud from within, which is why people call it 'sheet lightning'.", "how_common": "The most common kind by far. NSSL says flashes that stay in the cloud outnumber ground flashes by roughly 5 to 10 times.", "danger": "It does not hit the ground, so it is not a direct strike risk to people. But it means the storm is electrified, and ground strikes can follow.", "fun_fact": "A rise in in-cloud flashes can come before severe weather. That is one reason forecasters want 'total lightning' from satellites like GLM, not just ground strikes.", "can_this_station_tell": "No. In-cloud pulses usually radiate less at VLF than ground strokes, so most distant in-cloud flashes are too faint for this station to hear. Some compact in-cloud discharges are as strong as return strokes, so no single click can be labelled in-cloud or ground.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/types/", "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC7070770/"]}, {"id": "cloud_to_cloud", "name": "Cloud-to-cloud (CC) lightning", "what": "A discharge that jumps from one thundercloud to a separate cloud nearby.", "how_common": "Counted as part of the 'cloud flash' family, which outnumbers ground flashes about 5 to 10 times. Nobody publishes a separate share for cloud-to-cloud alone.", "danger": "No direct ground strike, but it is a sign of a strongly electrified storm system.", "fun_fact": "Cloud-to-cloud and in-cloud flashes can stretch for hundreds of kilometres through a big storm system. The record megaflashes are horizontal cloud discharges.", "can_this_station_tell": "No. With one antenna and no direction finding, its click looks like any other weak cloud pulse, if it is heard at all.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/types/"]}, {"id": "cloud_to_air", "name": "Cloud-to-air lightning", "what": "A branch of lightning that leaves the cloud and ends in clear air without reaching the ground or another cloud. It is usually a side branch of a bigger flash.", "how_common": "Common as branches, but the major agencies do not give a separate share for it.", "danger": "No direct strike, but it shows that the channel is reaching out of the cloud. The next branch could reach the ground.", "fun_fact": "The branches fork like tree roots because each leader step looks for the easiest path through the air.", "can_this_station_tell": "No. It is part of a larger flash, and its VLF signal cannot be separated from the rest.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/types/"]}, {"id": "negative_cg", "name": "Negative cloud-to-ground (-CG) lightning", "what": "The classic bolt. A negatively charged leader steps down from the cloud, meets a spark rising from the ground, and a brilliant 'return stroke' races back up the channel. One flash can have from one to about 20 return strokes, which is why lightning flickers.", "how_common": "The most common ground flash. NWS says about 90% of ground flashes are negative (about 10% are positive).", "danger": "Very dangerous. It strikes wherever people are: fields, beaches, golf courses, under trees. NWS puts the US odds of being struck at about 1 in 15,300 over a lifetime.", "fun_fact": "Lightning heats the air in its channel to about 50,000 F, roughly five times hotter than the surface of the Sun.", "can_this_station_tell": "No, not per click. Return strokes are the strongest VLF radiators, with energy peaking around 5 to 10 kHz, right where this station listens, so loud far-away clicks are usually ground strokes. But that is a tendency of the crowd, and no single click can be labelled. Telling negative from positive by the first swing of the waveform only works with a calibrated antenna whose orientation is known. Even then, ionospheric echoes can flip the sign.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/types/", "https://www.weather.gov/safety/lightning-science-positive-flashes", "https://www.weather.gov/safety/lightning-science-overview", "https://www.nssl.noaa.gov/education/svrwx101/lightning/faq/", "https://nvlpubs.nist.gov/nistpubs/jres/64D/jresv64Dn5p425_A1b.pdf"]}, {"id": "positive_cg", "name": "Positive cloud-to-ground (+CG) lightning", "what": "A ground flash that lowers positive charge to the ground, often from the high, spread-out anvil of a storm. It can come down far from the rain, out of what looks like clear sky.", "how_common": "About 10% of ground flashes (NWS). A few unusual storms produce more positive flashes than negative ones.", "danger": "Considered the most dangerous kind. Its peak current is often stronger, it usually lasts longer, and it carries more charge. Positive flashes can arrive 5 to 10 miles or more ahead of the main storm and rain. A related danger is the 'bolt from the blue': a ground flash, positive or negative, that leaves the side of the storm and lands miles away. NWS says these can strike 10 to 15 miles from the storm.", "fun_fact": "Strong positive strokes are the usual trigger for red sprites flashing high above the storm. Bolts from the blue are defined by where they go, not by their charge: lightning-mapping studies found many of them carry negative charge from the upper part of the cloud. NSSL tells of a cyclist hit under clear skies by a bolt from a storm about 10 miles away.", "can_this_station_tell": "Not reliably. A +CG is often a single, very strong return stroke, so it can produce a big click. But the polarity can only be read with a calibrated antenna of known orientation, and this single station has neither that calibration nor direction finding.", "sources": ["https://www.weather.gov/safety/lightning-science-positive-flashes", "https://www.nssl.noaa.gov/education/svrwx101/lightning/types/", "https://www.nssl.noaa.gov/education/svrwx101/lightning/faq/", "https://www.weather.gov/safety/lightning-myths", "https://doi.org/10.1038/ngeo162"]}, {"id": "anvil_crawler", "name": "Anvil crawlers ('spider lightning')", "what": "Long, branching channels that seem to creep slowly along the underside of a storm's anvil cloud. They are usually horizontal flashes inside the anvil, and some end in a ground strike.", "how_common": "Most often seen in big, organized storm systems with wide anvils. There is no published share of all flashes.", "danger": "Mostly overhead, but anvil flashes are linked to positive strikes that can land far from the storm core.", "fun_fact": "NWS records lightning travelling nearly 90 miles out through a storm's anvil at Cape Canaveral.", "can_this_station_tell": "No. Long in-cloud channels give weak, messy VLF signals, and this station cannot locate them.", "sources": ["https://forecast.weather.gov/glossary.php?word=anvil", "https://www.weather.gov/safety/lightning-myths"]}, {"id": "upward", "name": "Ground-to-cloud (upward) lightning", "what": "Lightning that starts at the top of a tall object, such as a tower, skyscraper or wind turbine, and branches upward into the cloud. It usually follows a nearby natural flash. Rarely, strong winter winds set it off on their own.", "how_common": "Uncommon overall, but routine for very tall structures. The Empire State Building is struck about 23 times a year on average.", "danger": "Mostly a danger to the structure. It also shows that lightning does strike the same place twice.", "fun_fact": "Scientists trigger lightning on purpose by firing small rockets trailing wires into charged clouds, and also by flying aircraft through strong electric fields.", "can_this_station_tell": "No. The VLF click looks much like other ground-flash signals, and one station cannot tell which way the channel grew.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/types/", "https://www.weather.gov/safety/lightning-myths"]}, {"id": "megaflash", "name": "Megaflashes", "what": "Huge horizontal flashes that spread through big storm complexes for hundreds of kilometres. Only satellites like GOES GLM can map them from end to end.", "how_common": "Rare. They mostly happen in large storm systems over places like the US Great Plains and the La Plata basin of South America.", "danger": "They can drop ground strikes far from where the flash started, which makes them a hidden hazard.", "fun_fact": "WMO records: the longest flash ran 829 km (515 miles) from eastern Texas to near Kansas City in October 2017 (certified 2025). The longest-lasting flash went on for 17.102 seconds over Uruguay and northern Argentina on 18 June 2020. Both were measured with GOES-16 satellite data.", "can_this_station_tell": "No. This station hears separate clicks from strokes within a megaflash but cannot show they belong to one giant flash. Matching the clicks with GLM is the only way.", "sources": ["https://wmo.int/media/news/wmo-certifies-megaflash-lightning-record-usa", "https://wmo.int/media/news/wmo-certifies-two-megaflash-lightning-records", "https://physicstoday.aip.org/quick-study/megaflashes-the-worlds-longest-lightning-discharges"]}, {"id": "volcanic", "name": "Volcanic lightning", "what": "Lightning inside an eruption plume. Ash particles rub and collide and build up charge, and in tall plumes ice and water join in, much as they do in a thunderstorm.", "how_common": "Only during explosive eruptions, but those can be spectacular.", "danger": "It strikes near volcanoes, where the eruption itself is the bigger danger. Scientists now use it to watch eruptions in real time.", "fun_fact": "The January 2022 Hunga Tonga eruption made nearly 200,000 flashes, peaking at more than 2,600 a minute. It is the most intense lightning ever recorded.", "can_this_station_tell": "Only if a big eruption is happening, and even then only by timing. The clicks could be matched with satellite flashes over the volcano. The radio signal itself does not reveal its source.", "sources": ["https://www.usgs.gov/news/science-snippet/tongas-hunga-eruption-produced-most-intense-lightning-ever-recorded", "https://news.agu.org/press-release/tongas-hunga-eruption-produced-the-most-intense-lightning-ever-recorded"]}, {"id": "dry", "name": "Dry lightning", "what": "Lightning from storms whose rain evaporates before reaching the ground, or that strikes away from any rain.", "how_common": "Common in dry western regions in summer. The NOAA Storm Prediction Center issues special forecasts for it.", "danger": "A major cause of wildfires, because there is no rain to put out the fires it starts.", "fun_fact": "Dry-lightning outbreaks can start dozens of wildfires in a single afternoon. That is why fire weather forecasters watch them so closely.", "can_this_station_tell": "No. Rain makes no difference to the radio click.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/faq/"]}, {"id": "heat_lightning", "name": "'Heat lightning' (a myth)", "what": "Not a separate kind of lightning. It is ordinary lightning from a storm too far away for you to hear the thunder. Hot weather does not make it.", "how_common": "Seen on many summer nights. The name comes from the season, not from the heat.", "danger": "The storm is real and may be moving your way. If you can hear thunder, you are close enough to be struck.", "fun_fact": "Distant lightning can look orange or red because the air scatters away the blue light, the same reason sunsets look red.", "can_this_station_tell": "It is not a separate type, so there is nothing to tell apart. But this station regularly 'hears' storms far beyond the horizon, too far for thunder: you could call that radio 'heat lightning' from thousands of km away.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/types/", "https://www.nssl.noaa.gov/education/svrwx101/lightning/faq/"]}, {"id": "ball_lightning", "name": "Ball lightning (unexplained)", "what": "Rare reports of a glowing ball, from golf-ball to beach-ball size, that floats or drifts for seconds during storms. Science still has no confirmed explanation.", "how_common": "Very rare, and almost never recorded by instruments.", "danger": "Eyewitness accounts vary. It is not understood well enough to rate.", "fun_fact": "In 2012, Chinese scientists filming lightning on the Qinghai Plateau by chance recorded the first spectrum of ball lightning. It showed silicon, iron and calcium from soil, which supports the idea that it is vaporized soil burning in the air. It still does not explain sightings inside aircraft.", "can_this_station_tell": "No.", "sources": ["https://physics.aps.org/articles/v7/5", "https://physicsworld.com/a/burning-soil-fuels-ball-lightning/", "https://www.pbs.org/wgbh/nova/article/great-balls-of-fire"]}],
+"upper_atmosphere":[{"name": "Red sprites", "what": "Huge, faint, red jellyfish- or carrot-shaped flashes high above a storm, stretching from about 50 to 90 km (30-55 miles) above the ground. They are usually set off by powerful positive cloud-to-ground strokes and can only be seen at night.", "fun_fact": "Pilots reported them for decades before scientists caught one on camera by accident in 1989.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/types/", "https://doi.org/10.1007/s11214-011-9813-9"]}, {"name": "Elves", "what": "Expanding rings of glow up to 300 miles across at the bottom edge of the ionosphere. They last less than a thousandth of a second. The radio pulse from an intense lightning stroke hits the ionosphere and makes it glow.", "fun_fact": "The name is an acronym: Emission of Light and Very-low-frequency perturbations due to Electromagnetic pulse Sources. The same kind of VLF pulse this station hears is what lights them up.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/types/", "https://doi.org/10.1007/s11214-011-9813-9"]}, {"name": "Blue jets", "what": "Narrow blue cones that shoot up from the top of a thundercloud to about 25 to 35 miles and last a fraction of a second. They are not directly tied to ground strikes.", "fun_fact": "The blue colour comes from glowing nitrogen molecules.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/types/", "https://doi.org/10.1007/s11214-011-9813-9"]}, {"name": "Gigantic jets", "what": "Giant discharges that climb from the top of a storm all the way into the ionosphere, roughly 70 to 90 km up. They link the cloud directly to the edge of space.", "fun_fact": "They were first documented in 2002 and are often seen above ocean storms.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/types/", "https://doi.org/10.1007/s11214-011-9813-9"]}, {"name": "Halos", "what": "Flat, pancake-shaped glows about 80 km up that sometimes appear just before a sprite. Like elves and sprites, they are set off by the electric field change of a strong stroke below.", "fun_fact": "Halos are often the dim 'lid' you see at the top of sprite videos.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/types/", "https://doi.org/10.1007/s11214-011-9813-9"]}, {"name": "Terrestrial gamma-ray flashes (TGFs)", "what": "Split-second bursts of gamma rays from inside thunderstorms, linked to lightning. They are among the highest-energy natural events on Earth.", "fun_fact": "NASA's Fermi space telescope found that TGFs can throw beams of antimatter (positrons) into space. NASA estimates about 500 TGFs happen every day, most of them unseen.", "sources": ["https://www.nasa.gov/universe/nasas-fermi-catches-thunderstorms-hurling-antimatter-into-space/", "https://svs.gsfc.nasa.gov/10706/"]}],
+"radio_side":[{"topic": "What is a sferic?", "text": "A sferic (short for 'radio atmospheric') is the radio burst from a lightning stroke. Return strokes put out most of their radio energy at very low frequencies, peaking somewhere around 5 to 10 kHz, which is right in this station's 2 to 30 kHz window. On a receiver it sounds like a sharp click or crackle.", "sources": ["https://en.wikipedia.org/wiki/Radio_atmospheric_signal", "https://nvlpubs.nist.gov/nistpubs/jres/64D/jresv64Dn5p425_A1b.pdf", "https://ntrs.nasa.gov/api/citations/19780018735/downloads/19780018735.pdf"]}, {"topic": "The Earth-ionosphere waveguide", "text": "VLF waves bounce between the ground and the bottom of the ionosphere (the D region, about 60 to 90 km up), as if travelling down a giant pipe wrapped around the planet. Very little energy leaks out, so a sferic can be heard many thousands of kilometres away. That is how one home antenna can hear storms on other continents.", "sources": ["https://vlfstanford.ku.edu.tr/?p=64", "https://en.wikipedia.org/wiki/Earth%E2%80%93ionosphere_waveguide"]}, {"topic": "Day vs night", "text": "By day, sunlight ionizes the lower atmosphere and the 'ceiling' of the waveguide sits at about 70 km. At night it rises to about 85 to 90 km, and the waves lose less energy, so far-away storms come in louder after dark. Dawn and dusk change the signals as the boundary moves.", "sources": ["https://nora.nerc.ac.uk/id/eprint/539246/", "https://webflash.ess.washington.edu/publications/nightimeD-region2012JA017876-pip.pdf"]}, {"topic": "Tweeks", "text": "At night, sferics from about 2,000 km or more away can end in a short, falling 'tweek' or 'ping'. That happens because frequencies near the waveguide's cutoff, around 1.6 to 1.9 kHz, travel slower and arrive late. Scientists measure that cutoff to work out how high the night-time ionosphere is.", "sources": ["https://en.wikipedia.org/wiki/Radio_atmospheric_signal", "https://angeo.copernicus.org/articles/14/33/1996/", "https://dspace.mit.edu/handle/1721.1/17984"]}, {"topic": "Whistlers", "text": "Sometimes a sferic escapes upward, follows Earth's magnetic field lines far out into space, and comes back down in the other hemisphere. The plasma it passes through stretches it into a falling whistle lasting a second or more, with higher tones arriving first. Whistlers span about 1 to 30 kHz and are loudest around 3 to 5 kHz.", "sources": ["https://en.wikipedia.org/wiki/Whistler_(radio)", "https://jupiter.physics.uiowa.edu/polar/sounds/whistlers.html", "https://space.physics.uiowa.edu/plasma-wave/mcgreevy"]}, {"topic": "Mains hum", "text": "North American power lines run at 60 Hz, and household electrical gear adds harmonics at 120, 180 Hz and higher, sometimes reaching several kHz. Because a home receiver sits so close to the wiring, this hum can drown out natural signals. That is why VLF listeners use filters and put antennas far from power lines.", "sources": ["https://qsl.net/dl4yhf/speclab/natradio.htm", "https://ui.adsabs.harvard.edu/abs/2013AGUFMAE13A0335M/abstract", "https://qsl.net/2e0waw/radio/radio-vlf.htm"]}, {"topic": "Navy transmitters", "text": "The steady lines near 24 to 25 kHz on the waterfall are US Navy VLF stations that send messages to submarines. They include NAA in Cutler, Maine (24.0 kHz), NLK at Jim Creek, Washington (24.8 kHz) and NML in LaMoure, North Dakota (25.2 kHz). Their power is in the hundreds of kilowatts or more, and VLF can reach submarines just below the ocean surface. Scientists also watch these signals to track the ionosphere.", "sources": ["https://solar-center.stanford.edu/SID/vlf-list.html", "https://aavso.org/node/73977", "https://nuke.fas.org/guide/usa/c3i/vlf.htm"]}],
+"where":[{"topic": "How much lightning is there?", "text": "Satellites count about 44 flashes every second worldwide (plus or minus 5), about 1.4 billion a year. NOAA rounds this to about 40 per second. The old textbook figure of 100 per second turned out to be too high. At any moment there can be up to about 2,000 thunderstorms going on around the globe.", "sources": ["https://ntrs.nasa.gov/citations/20030062188", "https://www.noaa.gov/jetstream/lightning"]}, {"topic": "Land vs ocean", "text": "Lightning happens mostly over land, at roughly 10 flashes over land for every 1 over the ocean. Land heats up quickly in the sun and drives stronger updrafts, which build the most charge.", "sources": ["https://ntrs.nasa.gov/citations/20030062188"]}, {"topic": "World hotspots", "text": "The lightning capital of Earth is Lake Maracaibo in Venezuela, with about 233 flashes per square km per year and night-time storms on about 297 days a year. The next spots are in the Congo basin of Africa (Kabare and Kampene, DR Congo). 24 of the top 30 hotspots are near mountains.", "sources": ["https://www.nasa.gov/missions/trmm/earths-new-lightning-capital-revealed/", "https://ghrc.nsstc.nasa.gov/pub/lis/climatology/LIS/doc/Where_are_the_lightning_hotspots_on_Earth.pdf"]}, {"topic": "Daily and seasonal rhythm", "text": "Over land, lightning peaks in the late afternoon and evening (about 2 to 7 pm local time) and is lowest in the late morning. Over the oceans the daily swing is much smaller. Lightning also follows the Sun through the year, moving north in the northern summer and south in the southern summer.", "sources": ["https://ntrs.nasa.gov/citations/20070038367", "https://link.springer.com/article/10.1007/s13351-013-0408-0", "https://www.uah.edu/news/research/satellite-data-finds-peak-in-a-daily-lightning-cycle"]}, {"topic": "How GOES GLM sees lightning", "text": "The Geostationary Lightning Mapper is a camera in geostationary orbit that takes 500 pictures a second (one every 2 ms). It looks through a narrow filter at 777.4 nm, a near-infrared colour given off by oxygen atoms in lightning. Each pixel covers about 8 km directly below the satellite and about 14 km at the edge of its view. It maps total lightning day and night over the Americas, but it cannot tell whether a flash touched the ground.", "sources": ["https://www.nesdis.noaa.gov/our-satellites/currently-flying/goes-east-west/geostationary-lightning-mapper-glm", "https://www.nssl.noaa.gov/education/svrwx101/lightning/detection/", "https://doi.org/10.1029/2018GL081052"]}, {"topic": "Events, groups and flashes", "text": "An 'event' is one bright pixel in one 2 ms frame. A 'group' is touching pixels lit in the same frame. A 'flash' is groups linked within 330 ms and 16.5 km. GLM was built to catch at least 70% of flashes, and some studies find over 90%, but small, short flashes are often missed.", "sources": ["https://doi.org/10.1029/2018GL081052", "https://doaj.org/article/2ff0bd9ebe3d4ab6ab71fa57cb9876ba", "https://par.nsf.gov/servlets/purl/10499950"]}, {"topic": "How ground networks pinpoint strokes", "text": "Networks like the US NLDN place many sensors far apart. Each records exactly when a sferic arrives, and the differences in arrival time (time-of-arrival) show where the stroke happened. Some sensors also use crossed loop antennas to measure the direction of the magnetic field (magnetic direction finding). Accuracy gets worse outside the network.", "sources": ["https://www.nssl.noaa.gov/education/svrwx101/lightning/detection/"]}, {"topic": "How this one station guesses distance", "text": "A single antenna cannot point at a storm or tell how far away it is. When a click lines up in time with a GLM flash, the satellite's position for that flash tells us where it probably was. The timing model (flash time + a timing offset + 3.75 ms per 1,000 km, fitted against GLM by this project) only decides whether the two line up: with a 17 ms wide window, timing alone could not place a stroke closer than about 2,000 km either way. The 3.75 ms per 1,000 km is an effective speed (0.89 times light) for how this detector triggers; the radio waves themselves travel at nearly the speed of light. The old recorder's clock ran 26 ms late and the live watcher removes that; any offset left over is fitted from the data and shown in the matcher note. These are this station's own measurements, not published values.", "sources": ["project measurement (sferic-watch)"]}],
+"safety":[{"topic": "When thunder roars, go indoors", "text": "If you can hear thunder, you are close enough to be struck. Get into a real building or a hard-topped car and stay there for 30 minutes after the last thunder.", "sources": ["https://www.weather.gov/safety/lightning", "https://www.weather.gov/safety/lightning-safety-overview"]}, {"topic": "Wait 30 minutes after the last thunder", "text": "Stay inside until 30 minutes have passed since the last lightning or thunder. The older '30-second' half of the 30-30 rule (go indoors only if flash-to-thunder is under 30 seconds) is no longer recommended by the National Weather Service: people waited too long. Any thunder you can hear means go indoors now.", "sources": ["https://www.weather.gov/safety/lightning", "https://www.weather.gov/safety/lightning-safety-overview"]}, {"topic": "How far can it reach?", "text": "Lightning can strike about 10 miles out from a storm, and 'bolts from the blue' can hit 10 to 15 miles away under clear sky. Positive flashes can land 5 to 10 miles or more ahead of the rain.", "sources": ["https://www.weather.gov/safety/lightning-science-overview", "https://www.weather.gov/safety/lightning-myths", "https://www.weather.gov/safety/lightning-science-positive-flashes"]}, {"topic": "Flash-to-bang distance", "text": "Count the seconds between the flash and the thunder. Divide by 5 for miles or by 3 for kilometres, because sound travels about 1 mile every 5 seconds (1 km every 3 seconds). Thunder is usually audible out to about 10 miles.", "sources": ["https://www.weather.gov/safety/lightning-science-overview", "https://www.noaa.gov/jetstream/lightning/sound-of-thunder/learning-lesson-determining-distance-to-thunderstorm"]}, {"topic": "This page is not a safety tool", "text": "Neither the radio clicks nor the satellite map is fast or precise enough to protect you. Use your eyes and ears and official NWS warnings.", "sources": ["https://www.weather.gov/safety/lightning-science-overview"]}],
+"did_you_know":[{"text": "Earth gets about 44 lightning flashes every second, about 1.4 billion a year.", "source": "https://ntrs.nasa.gov/citations/20030062188"}, {"text": "Lake Maracaibo in Venezuela is the lightning capital of the world, with about 233 flashes per square km each year.", "source": "https://www.nasa.gov/missions/trmm/earths-new-lightning-capital-revealed/"}, {"text": "The longest lightning flash ever measured stretched 829 km (515 miles), from eastern Texas to near Kansas City.", "source": "https://wmo.int/media/news/wmo-certifies-megaflash-lightning-record-usa"}, {"text": "The longest-lasting lightning flash went on for 17.1 seconds over Uruguay and Argentina in 2020.", "source": "https://wmo.int/media/news/wmo-certifies-two-megaflash-lightning-records"}, {"text": "Lightning heats the air to about 50,000 F, roughly five times hotter than the surface of the Sun.", "source": "https://www.weather.gov/safety/lightning-science-overview"}, {"text": "Lightning does strike twice: the Empire State Building is hit about 23 times a year.", "source": "https://www.weather.gov/safety/lightning-myths"}, {"text": "Thunderstorms can fire beams of antimatter into space, detected by NASA's Fermi telescope.", "source": "https://www.nasa.gov/universe/nasas-fermi-catches-thunderstorms-hurling-antimatter-into-space/"}, {"text": "The 2022 Hunga Tonga eruption made more than 2,600 lightning flashes a minute, the most intense lightning ever recorded.", "source": "https://www.usgs.gov/news/science-snippet/tongas-hunga-eruption-produced-most-intense-lightning-ever-recorded"}, {"text": "Cloud flashes outnumber ground strikes by about 5 to 10 times.", "source": "https://www.nssl.noaa.gov/education/svrwx101/lightning/types/"}, {"text": "The GOES lightning camera takes 500 pictures every second from 36,000 km above Earth.", "source": "https://www.nssl.noaa.gov/education/svrwx101/lightning/detection/"}]}
+</script>
+
 <script>
 "use strict";
 const NS = "http://www.w3.org/2000/svg";
+const $ = id => document.getElementById(id);
+const LEARN = JSON.parse($("learn-data").textContent);
 function clearSvg(s){ while(s.firstChild) s.removeChild(s.firstChild); }
 function el(s,n,at){ const e=document.createElementNS(NS,n);
   for(const k in at) e.setAttribute(k,at[k]); s.appendChild(e); return e; }
+function esc(s){ return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function fmt(v, d=0){ return v==null || !isFinite(v) ? "–" : Number(v).toLocaleString("en-US",{maximumFractionDigits:d, minimumFractionDigits:d}); }
+function utc(t, ms){ const d=new Date(t*1000); const s=d.toISOString(); return ms ? s.slice(11,23) : s.slice(11,19); }
+function ago(s){ s=Math.max(0,s); if(s<90) return Math.round(s)+" s"; if(s<5400) return Math.round(s/60)+" min"; return (s/3600).toFixed(1)+" h"; }
+function srcLinks(arr){ return '<div class="src">sources: '+arr.map(u => u.startsWith("http") ?
+  `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u.replace(/^https?:\/\/(www\.)?/,"").split("/")[0])}</a>` :
+  `<span>${esc(u)}</span>`).join(" ")+"</div>"; }
+function sizeCanvas(c){ const r=c.getBoundingClientRect(), dpr=window.devicePixelRatio||1;
+  const w=Math.max(10,Math.round(r.width)), h=Math.max(10,Math.round(r.height));
+  if (c.width!==Math.round(w*dpr) || c.height!==Math.round(h*dpr)){ c.width=Math.round(w*dpr); c.height=Math.round(h*dpr); }
+  const g=c.getContext("2d"); g.setTransform(dpr,0,0,dpr,0,0); return [g,w,h]; }
 
+/* ------------------------------------------------------------------ the intensity chart (kept for the trust overlay) */
 function drawSeries(svg, xs, ys, opts){
+  opts = opts || {};
   clearSvg(svg);
-  const W = svg.clientWidth, H = svg.clientHeight, P = 34;
+  const W = svg.clientWidth || 600, H = svg.clientHeight || 160, P = 36;
   if (!xs.length) { el(svg,"text",{x:P,y:H/2}).textContent = "no data yet"; return; }
-  const ymax = Math.max(...ys.filter(v=>v!=null)) * 1.15 || 1;
+  const ymax = Math.max(1, ...ys.filter(v=>v!=null)) * 1.15;
   const X = i => P + (xs.length===1?0:(i/(xs.length-1)))*(W-P-10);
   const Y = v => H-18 - (v/ymax)*(H-30);
   for (let g=0; g<=3; g++){
-    const gy = Y(ymax*g/3/1.15*1.15), gv = ymax*g/3;
+    const gv = ymax*g/3, gy = Y(gv);
     el(svg,"line",{x1:P,y1:gy,x2:W-10,y2:gy,stroke:"var(--grid)"});
     el(svg,"text",{x:2,y:gy+3}).textContent = gv>=1000?(gv/1000).toFixed(1)+"k":Math.round(gv);
   }
   let d = "";
-  ys.forEach((v,i)=>{ if(v==null) return;
-    d += (d?"L":"M") + X(i).toFixed(1) + " " + Y(v).toFixed(1) + " "; });
-  el(svg,"path",{d,fill:"none",stroke:"var(--bolt)","stroke-width":2});
+  ys.forEach((v,i)=>{ if(v==null) return; d += (d?"L":"M") + X(i).toFixed(1) + " " + Y(v).toFixed(1) + " "; });
+  el(svg,"path",{d,fill:"none",stroke:"var(--bolt)","stroke-width":1.6});
+  const r = xs.length > 200 ? 1.6 : 3.5;
   ys.forEach((v,i)=>{ if(v==null) return;
     const solid = !opts.hollow || !opts.hollow[i];
-    el(svg,"circle",{cx:X(i),cy:Y(v),r:4,
-      fill: solid ? "var(--bolt)" : "var(--panel)",
-      stroke:"var(--bolt)","stroke-width":1.5});
-  });
-  xs.forEach((x,i)=>{ if (xs.length<=10 || i%Math.ceil(xs.length/10)===0)
-    el(svg,"text",{x:X(i)-12,y:H-4}).textContent = x; });
+    el(svg,"circle",{cx:X(i),cy:Y(v),r, fill: solid ? "var(--bolt)" : "var(--panel)", stroke:"var(--bolt)","stroke-width":1}); });
+  axisLabels(svg, xs, X, W, H);
+}
+function axisLabels(svg, xs, X, W, H){
+  const n = Math.max(2, Math.floor(W/110)), step = Math.max(1, Math.ceil(xs.length/n));
+  xs.forEach((x,i)=>{ if (i%step===0) el(svg,"text",{x:X(i)-14,y:H-4}).textContent = String(x).length>8 ? String(x).slice(-5) : x; });
 }
 
-function drawScatter(svg, legs){
-  clearSvg(svg);
-  const W = svg.clientWidth, H = svg.clientHeight, P = 40;
-  const pts = [];
-  legs.forEach((g,i)=> (g.d_km||[]).forEach(d=> pts.push([i,d])));
-  if (!pts.length){ el(svg,"text",{x:P,y:H/2}).textContent =
-    "no dispersed tweeks yet (they need distance + favor nighttime)"; return; }
-  const ymax = Math.max(...pts.map(p=>p[1]))*1.1;
-  const X = i => P + (legs.length===1?0:(i/(legs.length-1)))*(W-P-10);
-  const Y = v => H-18 - (v/ymax)*(H-30);
-  for (let g=0; g<=3; g++){
-    const gv = ymax*g/3;
+/* generic line chart: series [{ys,color,width,dash}], hlines [{v,color,label,dash}] */
+function drawLines(svg, xs, series, o){
+  o = o || {}; clearSvg(svg);
+  const W = svg.clientWidth || 600, H = svg.clientHeight || 160, P = 40;
+  const all = series.flatMap(s=>s.ys.filter(v=>v!=null && isFinite(v))).concat((o.hlines||[]).map(h=>h.v));
+  if (!xs.length || !all.length){ el(svg,"text",{x:P,y:H/2}).textContent = o.empty || "no data yet"; return; }
+  let ymin = o.ymin!=null ? o.ymin : Math.min(...all), ymax = o.ymax!=null ? o.ymax : Math.max(...all);
+  if (o.ymin==null){ const pad=(ymax-ymin)*0.1||1; ymin-=pad; } if (o.ymax==null){ const pad=(ymax-ymin)*0.1||1; ymax+=pad; }
+  const X = i => P + (xs.length===1?0:(i/(xs.length-1)))*(W-P-10);
+  const Y = v => H-18 - ((v-ymin)/(ymax-ymin))*(H-30);
+  for (let g=0; g<=3; g++){ const gv = ymin+(ymax-ymin)*g/3;
     el(svg,"line",{x1:P,y1:Y(gv),x2:W-10,y2:Y(gv),stroke:"var(--grid)"});
-    el(svg,"text",{x:2,y:Y(gv)+3}).textContent = Math.round(gv);
-  }
-  pts.forEach(p=> el(svg,"circle",{cx:X(p[0]),cy:Y(p[1]),r:3,
-    fill:"var(--bolt-dim)",stroke:"var(--bolt)"}));
-  legs.forEach((g,i)=>{ if (legs.length<=10 || i%Math.ceil(legs.length/10)===0)
-    el(svg,"text",{x:X(i)-12,y:H-4}).textContent = g.hhmm; });
+    el(svg,"text",{x:2,y:Y(gv)+3}).textContent = (o.fmt||(v=>Math.abs(v)<10?v.toFixed(2):Math.round(v)))(gv); }
+  for (const h of (o.hlines||[])){ if (h.v<ymin||h.v>ymax) continue;
+    el(svg,"line",{x1:P,y1:Y(h.v),x2:W-10,y2:Y(h.v),stroke:h.color,"stroke-dasharray":h.dash||"5 4","stroke-width":1.2});
+    const t=el(svg,"text",{x:W-12,y:Y(h.v)-3,"text-anchor":"end"}); t.textContent=h.label; t.style.fill=h.color; }
+  for (const s of series){ let d="", pen=false;
+    s.ys.forEach((v,i)=>{ if(v==null||!isFinite(v)){ pen=false; return; } d += (pen?"L":"M")+X(i).toFixed(1)+" "+Y(v).toFixed(1)+" "; pen=true; });
+    el(svg,"path",{d,fill:"none",stroke:s.color,"stroke-width":s.width||1.5,"stroke-dasharray":s.dash||""}); }
+  axisLabels(svg, xs, X, W, H);
 }
 
-function drawCarriers(svg, trace){
-  clearSvg(svg);
-  const W = svg.clientWidth, H = svg.clientHeight, P = 40;
-  if (!trace){ el(svg,"text",{x:P,y:H/2}).textContent = "no trace yet"; return; }
-  const names = Object.keys(trace.series);
-  const all = names.flatMap(n=>trace.series[n]);
-  const ymax = Math.max(...all)*1.15 || 1e-6;
-  const X = i => P + (i/(trace.t.length-1))*(W-P-10);
-  const Y = v => H-18 - (v/ymax)*(H-30);
-  const styles = [["var(--bolt)",2,""],["#9fd0ff",1.2,"4 3"],["#c5a3ff",1.2,"2 3"]];
-  names.forEach((n,k)=>{
-    let d="";
-    trace.series[n].forEach((v,i)=>{ d += (d?"L":"M")+X(i).toFixed(1)+" "+Y(v).toFixed(1)+" "; });
-    el(svg,"path",{d,fill:"none",stroke:styles[k][0],
-      "stroke-width":styles[k][1],"stroke-dasharray":styles[k][2]});
-    el(svg,"text",{x:W-90,y:14+12*k}).textContent = n.replace("_"," ");
-    el(svg,"line",{x1:W-110,y1:10+12*k,x2:W-96,y2:10+12*k,
-      stroke:styles[k][0],"stroke-width":styles[k][1],
-      "stroke-dasharray":styles[k][2]});
-  });
-  for (const frac of [0,0.5,1])
-    el(svg,"text",{x:P+(W-P-10)*frac-8,y:H-4}).textContent =
-      Math.round(trace.t[Math.floor((trace.t.length-1)*frac)]) + "s";
+/* ------------------------------------------------------------------ storm.json: level, trust, health, history */
+let STORM = null;
+const LEVELS = [{n:"QUIET",r:0,a:0},{n:"ACTIVE",r:3,a:30},{n:"STORM",r:6,a:60},{n:"SEVERE",r:12,a:150}];
+function drawGauge(a){
+  const svg=$("gauge"); clearSvg(svg); const W=400;
+  const lo=Math.log10(0.1), hi=Math.log10(30), X=r=>14+(Math.log10(Math.min(30,Math.max(0.1,r)))-lo)/(hi-lo)*(W-28);
+  const zones=[[0.1,3,"#203a2c"],[3,6,"#5a4a1c"],[6,12,"#5c3416"],[12,30,"#5c1d22"]];
+  for (const [a0,a1,c] of zones) el(svg,"rect",{x:X(a0),y:22,width:X(a1)-X(a0),height:16,fill:c});
+  [["quiet",0.55],["active",4.2],["storm",8.5],["severe",19]].forEach(([n,r])=>{ const t=el(svg,"text",{x:X(r),y:34,"text-anchor":"middle"}); t.textContent=n; t.style.fill="#cfd6ea"; });
+  [0.1,0.3,1,3,6,12,30].forEach(r=>{ el(svg,"text",{x:X(r),y:52,"text-anchor":"middle"}).textContent=r+"×"; });
+  el(svg,"text",{x:14,y:10}).textContent="two-band rate ÷ the usual rate";
+  if (a && a.ratio!=null){ const x=X(a.ratio);
+    el(svg,"path",{d:`M${x} 22 L${x-5} 14 L${x+5} 14 Z`,fill:"#fff"});
+    el(svg,"line",{x1:x,y1:18,x2:x,y2:42,stroke:"#fff","stroke-width":2}); }
+  // absolute floor row
+  const lo2=0, hi2=Math.log10(300), X2=v=>14+(Math.log10(Math.max(1,Math.min(300,v)))-lo2)/(hi2-lo2)*(W-28);
+  el(svg,"line",{x1:14,y1:74,x2:W-14,y2:74,stroke:"#2a3350","stroke-width":6,"stroke-linecap":"round"});
+  for (const [v,n] of [[30,"30"],[60,"60"],[150,"150/min"]]){ el(svg,"line",{x1:X2(v),y1:68,x2:X2(v),y2:80,stroke:"#ffc966"});
+    el(svg,"text",{x:X2(v)+3,y:90}).textContent=n; }
+  el(svg,"text",{x:14,y:90}).textContent="also needs at least:";
+  if (a && a.stat_per_min!=null) el(svg,"circle",{cx:X2(a.stat_per_min),cy:74,r:5,fill:"#fff"});
 }
-
+function renderLevel(live){
+  const a = live && live.alert;
+  const nm=$("lvname"), tx=$("lvtext");
+  if (!a){ nm.textContent = live ? "–" : "SESSION"; nm.className="levelname";
+    tx.innerHTML = live ? "<p>No storm level yet (the watcher has not written one).</p>" :
+      "<p>Session mode: these are recorded captures, so there is no live storm level.</p>"; drawGauge(null); return; }
+  const blind = a.hold==="frontend_step";
+  nm.textContent = (a.name||"?").toUpperCase() + (blind ? " (BLIND)" : "");
+  nm.className = "levelname " + (blind ? "lvblind" : "lv"+(a.level||0));
+  drawGauge(a);
+  const src = {rolling_6h:"the median of the last 6 hours", hour_band:"the same hour on the previous 7 days",
+               learning:"still being learned"}[a.baseline_source] || a.baseline_source;
+  let h = a.stat_per_min==null ? `<p>No storm statistic right now: it needs at least 5 usable minutes out of the last 10.
+    The usual rate for now is <b class="num">${fmt(a.baseline_per_min,1)}</b>/min (${esc(src)}).</p>` : `<p>The watcher hears <b class="num">${fmt(a.stat_per_min,1)}</b> two-band clicks a minute above chance
+    (median of 10 minutes). The usual rate for now is <b class="num">${fmt(a.baseline_per_min,1)}</b>/min
+    (${esc(src)}; never set below 8). That is <b class="num">${fmt(a.ratio,2)}×</b> usual.</p>`;
+  const nxt = LEVELS[(a.level||0)+1];
+  if (nxt && !blind) h += `<p>To rise to <b>${nxt.n}</b>: at least ${nxt.r}× usual <i>and</i> ${nxt.a}/min, for 3 usable minutes.</p>`;
+  const st = {too_few_trusted_minutes:"Not enough usable minutes in the last 10 (it needs 5), so the level is holding.",
+              learning_baseline:"Still learning what 'usual' looks like for this time of day."}[a.status];
+  if (st) h += `<p class="reason">${st}</p>`;
+  if (a.hold==="new_segment") h += `<p class="reason">The watcher just restarted after a gap: rises are blocked for 10 minutes.</p>`;
+  if (blind){ const fs=a.frontend_step||{}; h += `<p class="reason bad">The receiver changed at ${esc(String(fs.utc||"?").slice(11,16))} UTC
+    (the NAA signal jumped ${esc(fs.naa_step_db)} dB). That looks like the antenna, not the sky, so "usual" is being relearned
+    and the level cannot rise until then.</p>`; }
+  h += `<p class="note">${a.trusted_recent!=null ? a.trusted_recent+" of the last 10 minutes were usable. " : ""}`+
+       (a.since ? `Level unchanged since ${esc(new Date(a.since*1000).toISOString().slice(5,16).replace("T"," "))} UTC.` : "")+"</p>";
+  tx.innerHTML = h;
+}
+function renderTrust(last, live){
+  const box=$("trust");
+  if (!last){ box.innerHTML="<p>No minutes yet.</p>"; return; }
+  const why = last.why || [], m = (live && live.last_minute) || {};
+  const comb=last.pl_frac, chance=last.comb_chance||0.144, gated=last.gated_frac;
+  let head, cls;
+  if (!why.length){ head="Clear sky: the clicks look like lightning, not house wiring."; cls="good"; }
+  else if (last.trusted){ head="Usable, with a caveat: the house is buzzing, but the watcher can work around it."; cls=""; }
+  else { head="House wiring hum is drowning the sky right now. This minute is set aside."; cls="bad"; }
+  let h = `<div class="reason ${cls}"><b>${head}</b></div>`;
+  const R = {
+    comb_share: `<b>Mains rhythm:</b> ${fmt(comb*100,0)}% of the gaps between clicks fit the 120 Hz beat of household power
+      (pure sky gives about ${fmt(chance*100,0)}% by chance; above 25% the minute is not trusted). Some clicks are coming from
+      electrical gear nearby, such as dimmers, chargers, pumps or a fence, not from storms.`,
+    gated_frac: `<b>Mains gate:</b> ${fmt(gated*100,0)}% of the minute was blanked to cut out power-line spikes, so fewer real
+      clicks could get through (above 20% it is not trusted). ${gated!=null && gated<=0.5 && why.length===1 && why[0]==="gated_frac" ? "It is still under 50% and nothing else is wrong, so the storm level scales the count back up and uses it." : gated!=null && gated>0.5 ? "Over 50%: too little sky was left to use." : "Together with the other problem listed here, this minute is left out."}`,
+    periodic: `<b>Machine rhythm:</b> a regular pulse train (every ${fmt(m.periodic_ms,1)} ms, ${fmt((m.periodic_share||0)*100,0)}% of clicks)
+      looks like a machine, not weather. Lightning never keeps time.`,
+    frontend_dead: `<b>Receiver silent:</b> the antenna input looks dead (no NAA signal).`,
+    frontend_floor_high: `<b>Noise floor high:</b> the background noise jumped, so weak clicks are being missed.`,
+    frontend_clipping: `<b>Overloaded:</b> the receiver is clipping, so strong signals are being cut off.`,
+  };
+  for (const w of why) h += `<div class="reason">${R[w] || esc(w)}</div>`;
+  if (last.hum_frac) h += `<p class="note">Mains hum was detected in ${fmt(last.hum_frac*100,0)}% of this minute's 10-second blocks.
+    Hum is not always bad: the gate blanks the spikes and the rhythm check catches what's left.</p>`;
+  h += `<details class="why"><summary>Why does a house drown out lightning?</summary><div class="explain"><p>The antenna sits a few
+    metres from the house wiring, while the storms it listens for are hundreds or thousands of km away. Power lines carry 60 Hz, and
+    switching gear makes sharp spikes twice per cycle (120 times a second) that sound just like sferics. So the watcher
+    (1) blanks the moments when spikes are due (the <b>mains gate</b>), (2) checks whether the remaining clicks still keep the
+    120 Hz beat (the <b>comb share</b>), and (3) looks for any other steady pulse train. Lightning is random in time, and
+    machines are not.</p></div></details>`;
+  box.innerHTML = h;
+}
+function renderHealth(d){
+  const t=$("health"), live=d.live;
+  if (!live){ t.innerHTML = `<tr><td>mode</td><td class="v">session: ${esc(d.session)}</td></tr>`;
+    $("healthsum").innerHTML = "<p>Session mode: recorded captures, no live receiver.</p>"; return; }
+  const m=live.last_minute||{}, hl=m.health||{}, r=live.radio||{}, c=live.chain||{}, st=r.stats||{}, disk=live.disk||{};
+  const age = live.heartbeat_t ? Date.now()/1000 - live.heartbeat_t : null;
+  const row = (k,v,ok,tip)=>`<tr title="${esc(tip||"")}"><td>${k}</td><td class="v">${ok==null?"":`<span class="dot ${ok}"></span>`}${v}</td></tr>`;
+  const faults = (st.overflows||0)+(st.timeouts||0)+(st.ring_drops||0);
+  const radioOk = live.status==="running" && age!=null && age<60 && r.state==="streaming";
+  $("healthsum").innerHTML = `<p class="reason ${radioOk?"good":"bad"}"><b>${radioOk?"Radio OK":"Radio needs a look"}</b>`+
+    `${live.uptime_s!=null?`, listening for ${ago(live.uptime_s)}`:""}${hl.naa_db!=null?`; the Navy NAA signal is ${hl.naa_db>5?"loud and clear":"weak"} (proof the antenna is alive)`:""}.</p>`;
+  t.innerHTML =
+    row("watcher", esc(live.status||"?")+(age!=null?` · heartbeat ${ago(age)} ago`:""), live.status==="running" && age!=null && age<60 ? "ok":"err") +
+    row("radio stream", esc(r.state||"?")+(r.seconds_since_block!=null?` · last block ${fmt(r.seconds_since_block,1)} s`:""), r.state==="streaming"?"ok":"warn") +
+    row("NAA 24.0 kHz above its neighbours", fmt(hl.naa_db,1)+" dB", hl.naa_db==null?null:(hl.naa_db>5?"ok":"warn"), "the Navy transmitter: proof the antenna is alive, and an ionosphere thermometer") +
+    row("noise floor", fmt(hl.floor_dbfs,1)+" dBFS", null, "dBFS: decibels below the loudest signal the receiver can record (0 dBFS); more negative is quieter") +
+    row("clicks land after", fmt(c.delay_s_median,0)+" s (median)", null, "a minute is written about 68 s after it ends: 1 minute look-ahead plus checks") +
+    row("sample clock drift", fmt(hl.clock_drift_ppm!=null?hl.clock_drift_ppm:st.clock_drift_ppm,2)+" ppm", null, "ppm: parts per million; how far the radio's sample clock runs fast or slow") +
+    row("overflows / timeouts / drops", `${st.overflows||0} / ${st.timeouts||0} / ${st.ring_drops||0}`, faults?"warn":"ok") +
+    row("running for", live.uptime_s!=null ? ago(live.uptime_s) : "–", null) +
+    row("minutes logged / gaps", `${fmt(c.minutes)} / ${fmt(c.gaps)}`, null) +
+    row("disk free", fmt(disk.free_gb,1)+" GB", disk.warning?"warn":null);
+}
+function renderHistory(legs){
+  const xs = legs.map(g=>g.hhmm);
+  const a = STORM && STORM.live && STORM.live.alert;
+  const base = a && a.baseline_per_min;
+  drawLines($("twoband"), xs, [{ys:legs.map(g=>g.v2_rate==null?null:Math.max(0,g.v2_rate-(g.v2_chance||0))), color:"#ffd24d"}],
+    {ymin:0, hlines: base ? [{v:base,color:"#6ee7a0",label:"usual "+fmt(base,1)},{v:Math.max(3*base,30),color:"#ffc966",label:"ACTIVE"}] : [],
+     empty:"no two-band numbers in these files"});
+  drawLines($("buzz"), xs, [{ys:legs.map(g=>g.pl_frac),color:"#ffd24d"},{ys:legs.map(g=>g.gated_frac),color:"#7cc7ff",width:1}],
+    {ymin:0, ymax:1, fmt:v=>v.toFixed(2), hlines:[{v:0.144,color:"#6ee7a0",label:"pure sky 0.144"},{v:0.25,color:"#ff7a76",label:"trust limit 0.25"}]});
+  drawLines($("naa"), xs, [{ys:legs.map(g=>g.naa_dbfs!=null && g.naa_dbfs>-150 ? g.naa_dbfs : null),color:"#b48cff"}],
+    {fmt:v=>v.toFixed(0), empty:"no NAA level in these files (live mode only)"});
+}
 async function poll(){
   try{
     const d = await (await fetch("/storm.json")).json();
-    const legs = d.legs;
-    const last = legs[legs.length-1];
+    STORM = d;
+    const legs = d.legs, last = legs[legs.length-1];
     if (last){
-      document.getElementById("t_rate").textContent = Math.round(last.rate||0);
-      document.getElementById("t_sky").textContent =
-        last.pl_frac==null ? "–" : Math.round((1-last.pl_frac)*100);
-      document.getElementById("t_tweeks").textContent =
-        legs.reduce((s,g)=>s+(g.n_tweeks||0),0);
-      const hs = legs.map(g=>g.h_km).filter(Boolean);
-      document.getElementById("t_h").textContent = hs.length?hs[hs.length-1]:"–";
-      document.getElementById("t_leg").textContent = last.hhmm;
+      $("t_rate").textContent = Math.round(last.rate||0);
+      $("t_sky").textContent = last.sky==null ? "–" : Math.round(last.sky*100);
+      $("t_two").textContent = last.v2_rate==null ? "–" : Math.max(0,last.v2_rate-(last.v2_chance||0)).toFixed(1);
+      $("t_conf").textContent = last.conf_rate==null ? "–" : Math.round(last.conf_rate);
+      $("t_leg").textContent = last.hhmm;
+      $("t_rates").textContent = `minute ending ${last.hhmm}, after the hum gate`;
+      $("histlede").textContent = `${legs.length} minutes shown, one point per minute (UTC).`;
     }
-    drawSeries(document.getElementById("rate"),
-      legs.map(g=>g.hhmm), legs.map(g=>g.rate),
-      {hollow: legs.map(g=>g.pl_frac!=null && g.pl_frac>=0.5)});
-    drawScatter(document.getElementById("range"), legs);
-    drawCarriers(document.getElementById("carriers"), d.trace);
-    if (d.trace) document.getElementById("tracestamp").textContent =
-      " · leg " + d.trace.stamp.slice(0,2)+":"+d.trace.stamp.slice(2,4);
-    const al = document.getElementById("alert");
-    if (d.alert && d.alert.jump){ al.style.display="block";
-      al.textContent = "⚡ " + d.alert.msg; }
-    else al.style.display="none";
-    document.getElementById("foot").textContent =
-      `session ${d.session} · ${legs.length} legs · polls every 5 s · ` +
-      "range has no bearing by design (one loop antenna) - honesty over decoration";
-  }catch(e){
-    document.getElementById("foot").textContent = "panel offline? " + e;
+    drawSeries($("rate"), legs.map(g=>g.hhmm), legs.map(g=>g.rate), {hollow: legs.map(g=>g.trusted===false)});
+    renderHistory(legs); renderLevel(d.live); renderTrust(last, d.live); renderHealth(d);
+    const al = $("alert");
+    if (d.alert && d.alert.jump){ al.style.display="block"; al.textContent = "⚡ " + d.alert.msg; } else al.style.display="none";
+    const pw=$("p_watch");
+    if (d.live){ const age = d.live.heartbeat_t ? Date.now()/1000-d.live.heartbeat_t : 1e9;
+      const ok = d.live.status==="running" && age<60;
+      pw.innerHTML = `<span class="dot ${ok?"ok":"err"}"></span>watcher <b>${esc(d.live.status||"?")}</b>`; }
+    else pw.innerHTML = `<span class="dot warn"></span>session <b>${esc(d.session)}</b>`;
+    $("foot").textContent = `${d.session==="live"?"live watcher":"session "+d.session} · ${legs.length} minutes · polls every 5 s · ` +
+      "served on this computer only · one loop antenna: rate, no bearing, by design";
+  }catch(e){ $("foot").textContent = "panel offline? " + e; }
+}
+
+/* ------------------------------------------------------------------ live clicks: fetch + replay clock */
+const EV = []; let evSince = null, evOffset = 0, evDelay = 138, evAvail = null, evNewest = null;
+let playIdx = -1, lastPlayed = null;
+const MATCH = new Map();            // click t (ms key) -> match item
+const key = t => Math.round(t*1000);
+async function pollEvents(){
+  try{
+    const d = await (await fetch(evSince==null ? "/events.json" : "/events.json?since="+evSince)).json();
+    evAvail = !!d.available;
+    if (!d.available){ $("replaytxt").textContent = d.why || "no live clicks"; return; }
+    evOffset = d.now - Date.now()/1000; evDelay = d.delay_s; evNewest = d.newest_t;
+    for (const r of d.ev) EV.push(r);
+    if (d.ev.length) evSince = d.ev[d.ev.length-1][0];
+    const keepFrom = playNow() - 700; let k = 0; while (k < EV.length && EV[k][0] < keepFrom) k++;
+    if (k){ EV.splice(0,k); if (playIdx>=0) playIdx=Math.max(0,playIdx-k); }
+    $("p_delay").innerHTML = `replay <b>${Math.floor(evDelay/60)} min ${Math.round(evDelay%60)} s</b> behind`;
+  }catch(e){ evAvail=false; }
+}
+function playNow(){ return Date.now()/1000 + evOffset - evDelay; }
+
+/* sky canvas */
+const SKY = {bolts:[], flash:0, stars:null, clouds:null, buzz:[], flick:[], glow:null};
+function kindColor(f){ return f&2 ? [244,247,255] : f&1 ? [124,199,255] : [156,122,214]; }
+function makeBolt(x0,y0,y1,w){ const pts=[[x0,y0]]; let x=x0,y=y0; const step=(y1-y0)/14;
+  while(y<y1){ y+=step*(0.6+Math.random()*0.8); x+=(Math.random()-0.5)*w; pts.push([x,Math.min(y,y1)]); } return pts; }
+function emit(e){
+  const [g,W,H] = [null, SKY.W||800, SKY.H||330];
+  const pk = e[1]||10, f = e[3]; const I = Math.max(0.15, Math.min(1, (pk-9)/12));
+  const strong = (f&2) || (f&1);
+  if (!strong){
+    // low band only: a faint violet flicker in the clouds, or (in a mains-hum block) a red buzz tick at the ground
+    if (f&4) SKY.buzz.push({x:20+Math.random()*(W-40), born:performance.now()});
+    else { SKY.flick.push({x:40+Math.random()*(W-80), y:H*0.2+Math.random()*H*0.1, born:performance.now(), I});
+      SKY.flash = Math.min(1, SKY.flash + I*0.12); }
+    if (SKY.buzz.length>60) SKY.buzz.shift(); if (SKY.flick.length>60) SKY.flick.shift();
+    $("lastclick").textContent = `last click ${utc(e[0],true)} UTC · ${fmt(pk,1)} dB · low band only` +
+      (f&4 ? " · in a mains-hum block: house hum? (not drawn as lightning)" : " · weak evidence (drawn as a flicker)");
+    if (AUDIO.on) clickSound(I*0.5, f);
+    return;
+  }
+  const x = 40 + Math.random()*(W-80), y0 = H*0.26 + Math.random()*H*0.06;
+  const y1 = y0 + (H*0.68 - y0) * (0.35 + 0.65*I) ;
+  const main = makeBolt(x,y0,y1, 26);
+  const br = []; for (let b=0;b<Math.round(I*4);b++){ const p = main[1+Math.floor(Math.random()*(main.length-2))];
+    br.push(makeBolt(p[0],p[1],p[1]+(y1-p[1])*0.5*Math.random()+10, 18)); }
+  const bolt = {main, br, born:performance.now(), I, col:kindColor(f), f};
+  SKY.bolts.push(bolt); if (f&2) SKY.glow = bolt;
+  if (SKY.bolts.length>40) SKY.bolts.shift();
+  SKY.flash = Math.min(1, SKY.flash + I*0.55);
+  $("lastclick").textContent = `last click ${utc(e[0],true)} UTC · ${fmt(pk,1)} dB · ` +
+    (f&2?"two-band":f&1?"confirmed":"low band only") + (f&4?" · in a mains-hum block":"");
+  if (AUDIO.on) clickSound(I, f);
+  const m = MATCH.get(key(e[0])); if (m) showMatch(m, e);
+}
+function drawSky(pt){
+  const c=$("sky"); const [g,W,H]=sizeCanvas(c); SKY.W=W; SKY.H=H;
+  if (!SKY.stars || SKY.stars.W!==W){ SKY.stars=[]; for(let i=0;i<90;i++) SKY.stars.push([Math.random()*W,Math.random()*H*0.7,Math.random()]); SKY.stars.W=W;
+    SKY.clouds=[]; for(let i=0;i<34;i++) SKY.clouds.push([i/33*W+(Math.random()-0.5)*40, H*0.16+Math.random()*H*0.1, 40+Math.random()*60]); }
+  const now=performance.now();
+  const sky=g.createLinearGradient(0,0,0,H); sky.addColorStop(0,"#070b1f"); sky.addColorStop(1,"#020309");
+  g.fillStyle=sky; g.fillRect(0,0,W,H);
+  for (const s of SKY.stars){ g.fillStyle=`rgba(220,225,255,${0.25+0.5*s[2]*(0.7+0.3*Math.sin(now/900+s[0]))})`; g.fillRect(s[0],s[1]+H*0.32,1.2,1.2); }
+  SKY.flash *= 0.90;
+  const fl = SKY.flash;
+  for (const cl of SKY.clouds){ const gr=g.createRadialGradient(cl[0],cl[1],0,cl[0],cl[1],cl[2]);
+    const L = 70+Math.round(150*fl); gr.addColorStop(0,`rgba(${L*0.8|0},${L*0.85|0},${L|0},0.95)`); gr.addColorStop(1,"rgba(20,24,40,0)");
+    g.fillStyle=gr; g.beginPath(); g.arc(cl[0],cl[1],cl[2],0,7); g.fill(); }
+  g.save(); g.lineCap="round"; g.lineJoin="round";
+  SKY.bolts = SKY.bolts.filter(b => now-b.born < 700);
+  const draw = SKY.bolts.slice();
+  if (SKY.glow && now-SKY.glow.born < 3000 && !draw.includes(SKY.glow)) draw.push(SKY.glow);   // afterglow of the last two-band bolt
+  for (const b of draw){ const age=(now-b.born)/1000;
+    let a = age<0.7 ? b.I*Math.exp(-age/0.16)*(age<0.12 && Math.random()<0.3 ? 0.4 : 1) : 0;
+    if (b===SKY.glow) a = Math.max(a, 0.22*b.I*Math.max(0,1-(age-0.3)/2.7));
+    const [r,gg,bb]=b.col; g.shadowColor=`rgba(${r},${gg},${bb},${a})`; g.shadowBlur=18;
+    const path = pts => { g.beginPath(); g.moveTo(pts[0][0],pts[0][1]); for (const p of pts) g.lineTo(p[0],p[1]); g.stroke(); };
+    g.strokeStyle=`rgba(${r},${gg},${bb},${a})`; g.lineWidth=1.5+2.2*b.I; path(b.main);
+    g.lineWidth=0.9; g.strokeStyle=`rgba(${r},${gg},${bb},${a*0.6})`; for (const p of b.br) path(p); }
+  g.restore();
+  SKY.flick = SKY.flick.filter(k => now-k.born < 400);
+  for (const k of SKY.flick){ const a=0.5*k.I*(1-(now-k.born)/400); const gr=g.createRadialGradient(k.x,k.y,0,k.x,k.y,40);
+    gr.addColorStop(0,`rgba(180,140,255,${a})`); gr.addColorStop(1,"rgba(180,140,255,0)"); g.fillStyle=gr; g.fillRect(k.x-40,k.y-40,80,80); }
+  if (fl>0.02){ g.fillStyle=`rgba(200,215,255,${fl*0.18})`; g.fillRect(0,0,W,H); }
+  // ground
+  g.fillStyle="#03040a"; g.beginPath(); g.moveTo(0,H); for(let x=0;x<=W;x+=20) g.lineTo(x,H*0.9+Math.sin(x/70)*6+Math.sin(x/23)*3); g.lineTo(W,H); g.fill();
+  SKY.buzz = SKY.buzz.filter(k => now-k.born < 900);
+  for (const k of SKY.buzz){ const a=0.9*(1-(now-k.born)/900); g.fillStyle=`rgba(255,122,118,${a})`; g.fillRect(k.x-1, H*0.86, 2, 10); }
+}
+/* the click strip: last 60 s of the replay */
+function drawStrip(pt){
+  const c=$("strip"); const [g,W,H]=sizeCanvas(c);
+  g.fillStyle="#05070f"; g.fillRect(0,0,W,H);
+  const X = t => W - 8 - (pt - t)/60*(W-16), base=H-22;
+  g.font="10px monospace"; g.fillStyle="#555d78";
+  for (let s=0;s<=60;s+=10){ const x=W-8-s/60*(W-16); g.fillRect(x,6,1,base-6);
+    if (s===10 && W<600) continue; g.fillText(s?`-${s}s`:(W<600?"now":"now (replay)"), s? x-12 : x-(W<600?24:70), H-6); }
+  g.fillStyle="rgba(255,210,77,.4)"; g.fillRect(W-9,4,2,base-2);
+  let i0 = 0; while (i0 < EV.length && EV[i0][0] < pt-60) i0++;
+  for (let i=i0; i<EV.length && EV[i][0] <= pt; i++){ const e=EV[i], x=X(e[0]);
+    const h = Math.max(3, Math.min(1, ((e[1]||10)-8)/14) * (base-10));
+    const [r,gg,bb] = kindColor(e[3]); const fresh = pt - e[0] < 0.8;
+    g.fillStyle=`rgba(${r},${gg},${bb},${fresh?1:0.8})`; g.fillRect(x-(fresh?1.5:0.75), base-h, fresh?3:1.5, h);
+    if (e[3]&4){ g.fillStyle="rgba(255,122,118,.55)"; g.fillRect(x-1,base+2,2,3); }
+    if (MATCH.has(key(e[0]))){ g.strokeStyle="#7cc7ff"; g.beginPath(); g.arc(x, base-h-6, 4, 0, 7); g.stroke(); } }
+}
+/* counters */
+function updateCounters(pt){
+  let n=0,n2=0,nc=0; for (let i=EV.length-1;i>=0;i--){ const e=EV[i]; if (e[0]>pt) continue; if (e[0]<pt-60) break; n++; if(e[3]&2) n2++; if(e[3]&1) nc++; }
+  $("cpm").textContent = evAvail ? n : "–"; $("cpm2").textContent = evAvail ? n2 : "–"; $("cpmc").textContent = evAvail ? nc : "–";
+  if (evAvail){
+    const stale = evNewest==null || evNewest < pt - 150;
+    $("replaytag").textContent = stale ? "NO FRESH CLICKS" : "REPLAY";
+    $("replaytag").style.background = stale ? "#ff7a76" : "";
+    $("replaytxt").textContent = stale ? "the watcher has written no new clicks for a while"
+      : `playing the sky as heard at ${utc(pt)} UTC (${Math.round(evDelay)} s ago)`;
   }
 }
-setInterval(poll, 5000); poll();
+
+/* sound: a short filtered noise burst per click, user-started */
+const AUDIO = {on:false, ctx:null, buf:null};
+function clickSound(I, f){
+  const c=AUDIO.ctx; if(!c) return;
+  const src=c.createBufferSource(); src.buffer=AUDIO.buf;
+  const bp=c.createBiquadFilter(); bp.type="bandpass"; bp.frequency.value = f&2 ? 5200 : 2600; bp.Q.value=0.7;
+  const gn=c.createGain(); const t=c.currentTime; gn.gain.setValueAtTime(0.0001,t); gn.gain.exponentialRampToValueAtTime(0.05+0.5*I*I, t+0.002);
+  gn.gain.exponentialRampToValueAtTime(0.0001, t+0.03+0.05*I);
+  src.connect(bp); bp.connect(gn); gn.connect(c.destination); src.start(t); src.stop(t+0.1);
+}
+$("hear").onclick = () => {
+  if (!AUDIO.ctx){ AUDIO.ctx = new (window.AudioContext||window.webkitAudioContext)();
+    const n=Math.round(AUDIO.ctx.sampleRate*0.1); AUDIO.buf=AUDIO.ctx.createBuffer(1,n,AUDIO.ctx.sampleRate);
+    const d=AUDIO.buf.getChannelData(0); for(let i=0;i<n;i++) d[i]=(Math.random()*2-1)*Math.exp(-i/(n*0.08)); }
+  AUDIO.on = !AUDIO.on; if (AUDIO.on) AUDIO.ctx.resume();
+  $("hear").classList.toggle("on", AUDIO.on); $("hear").innerHTML = AUDIO.on ? "&#9835; Sound on" : "&#9835; Hear it";
+};
+
+/* ------------------------------------------------------------------ the map */
+const MAP = {land:null, states:null, home:null, homeHidden: localStorage.getItem("sw_hide_home")==="1", night:true,
+             view:{lon0:-80, lat0:5, ppd:4.6}, fl:new Map(), seq:0, glm:null, pulses:[], hl:null, layer:null, layerAt:0,
+             base:null, baseKey:"", sat:"GOES-19"};
+function mapSize(){ const c=$("map"); return sizeCanvas(c); }
+function proj(lon, lat, W, H){ const v=MAP.view; const kx=Math.cos(Math.max(-60,Math.min(60,v.lat0))*Math.PI/180);
+  let dl=((lon-v.lon0+540)%360)-180; return [W/2 + dl*v.ppd*kx, H/2 - (lat-v.lat0)*v.ppd]; }
+function unproj(x, y, W, H){ const v=MAP.view; const kx=Math.cos(Math.max(-60,Math.min(60,v.lat0))*Math.PI/180);
+  return [v.lon0 + (x-W/2)/(v.ppd*kx), v.lat0 - (y-H/2)/v.ppd]; }
+function setView(which){ const [,W,H]=mapSize(); MAP.viewMode = which;
+  if (which==="home" && MAP.home && !MAP.homeHidden){ MAP.view={lon0:MAP.home.lon, lat0:MAP.home.lat, ppd:H/44}; }
+  else { const sub = MAP.sat==="GOES-18" ? -137 : -75; MAP.view={lon0:sub-5, lat0:3, ppd:H/118}; }
+  MAP.baseKey=""; MAP.layerAt=0; $("map").style.touchAction = which==="home" ? "none" : "pan-y"; }
+function destPoint(lat, lon, km, brg){ const d=km/6371, p1=lat*Math.PI/180, l1=lon*Math.PI/180, b=brg*Math.PI/180;
+  const p2=Math.asin(Math.sin(p1)*Math.cos(d)+Math.cos(p1)*Math.sin(d)*Math.cos(b));
+  const l2=l1+Math.atan2(Math.sin(b)*Math.sin(d)*Math.cos(p1), Math.cos(d)-Math.sin(p1)*Math.sin(p2));
+  return [l2*180/Math.PI, p2*180/Math.PI]; }
+function drawRings(g, ring, W, H, fill, stroke){
+  g.beginPath(); let px=null;
+  for (let i=0;i<ring.length;i+=2){ const [x,y]=proj(ring[i],ring[i+1],W,H);
+    if (px===null || Math.abs(x-px)>W*0.5) g.moveTo(x,y); else g.lineTo(x,y); px=x; }
+  if (fill) g.fill(); if (stroke) g.stroke(); }
+function ringJumps(ring, W, H){ let px=null; for (let i=0;i<ring.length;i+=2){ const [x]=proj(ring[i],ring[i+1],W,H); if (px!==null && Math.abs(x-px)>W*0.5) return true; px=x; } return false; }
+function buildBase(W,H){
+  const k=[W,H,MAP.view.lon0,MAP.view.lat0,MAP.view.ppd,!!MAP.land].join();
+  if (k===MAP.baseKey) return; MAP.baseKey=k;
+  const dpr=window.devicePixelRatio||1; const cv=document.createElement("canvas"); cv.width=W*dpr; cv.height=H*dpr;
+  const g=cv.getContext("2d"); g.setTransform(dpr,0,0,dpr,0,0);
+  const oc=g.createLinearGradient(0,0,0,H); oc.addColorStop(0,"#06102a"); oc.addColorStop(1,"#040a1c"); g.fillStyle=oc; g.fillRect(0,0,W,H);
+  g.strokeStyle="rgba(124,199,255,.07)"; g.lineWidth=1;
+  for (let lon=-180; lon<180; lon+=10){ g.beginPath(); for (let lat=-80; lat<=80; lat+=5){ const [x,y]=proj(lon,lat,W,H); lat===-80?g.moveTo(x,y):g.lineTo(x,y);} g.stroke(); }
+  for (let lat=-80; lat<=80; lat+=10){ g.beginPath(); let px=null; for (let lon=-180; lon<=180; lon+=5){ const [x,y]=proj(lon,lat,W,H); if(px===null||Math.abs(x-px)>W/2) g.moveTo(x,y); else g.lineTo(x,y); px=x;} g.stroke(); }
+  if (MAP.land){
+    g.fillStyle="#1c2948"; g.strokeStyle="#4a5f94"; g.lineWidth=0.8;
+    for (const r of MAP.land){ const jump=ringJumps(r,W,H); drawRings(g,r,W,H,!jump,true); }
+    g.strokeStyle="rgba(80,100,150,.45)"; g.lineWidth=0.5;
+    for (const r of (MAP.states||[])) drawRings(g,r,W,H,false,true);
+  }
+  MAP.base=cv;
+}
+function subsolar(t){ const d=new Date(t*1000); const n=(Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate())-Date.UTC(d.getUTCFullYear(),0,0))/864e5;
+  const gam=2*Math.PI/365.25*(n-1+(d.getUTCHours()-12)/24);
+  const decl=0.006918-0.399912*Math.cos(gam)+0.070257*Math.sin(gam)-0.006758*Math.cos(2*gam)+0.000907*Math.sin(2*gam)-0.002697*Math.cos(3*gam)+0.00148*Math.sin(3*gam);
+  const eqt=229.18*(0.000075+0.001868*Math.cos(gam)-0.032077*Math.sin(gam)-0.014615*Math.cos(2*gam)-0.040849*Math.sin(2*gam));
+  const mins=d.getUTCHours()*60+d.getUTCMinutes()+d.getUTCSeconds()/60;
+  return [-(mins+eqt-720)/4, decl*180/Math.PI]; }
+function drawNight(g,W,H,t){
+  const [sl, sd] = subsolar(t); const td=Math.tan(sd*Math.PI/180)||1e-6;
+  g.beginPath(); const pole = sd>0 ? -89 : 89; let first=true;
+  const [lw]=unproj(0,0,W,H), [le]=unproj(W,0,W,H);
+  for (let lon=lw-2; lon<=le+2; lon+=1.5){ const lat=Math.atan(-Math.cos((lon-sl)*Math.PI/180)/td)*180/Math.PI;
+    const [x,y]=proj(lon,lat,W,H); const xx = W/2 + (lon-MAP.view.lon0)*MAP.view.ppd*Math.cos(Math.max(-60,Math.min(60,MAP.view.lat0))*Math.PI/180);
+    if(first){ g.moveTo(xx,y); first=false;} else g.lineTo(xx,y); }
+  const [,yp]=proj(MAP.view.lon0,pole,W,H);
+  g.lineTo(W+50,yp); g.lineTo(-50,yp); g.closePath(); g.fillStyle="rgba(0,0,12,.30)"; g.fill();
+  // sun marker if in view
+  const [sx,sy]=proj(sl,sd,W,H); if (sx>0&&sx<W&&sy>0&&sy<H){ g.fillStyle="rgba(255,220,120,.85)"; g.beginPath(); g.arc(sx,sy,5,0,7); g.fill();
+    g.fillStyle="#ffd24d"; g.font="10px monospace"; g.fillText("sun overhead",sx+8,sy+3); }
+}
+function ageColor(a){ if (a<60) return [255,247,194]; if (a<300) return [255,210,77]; if (a<900) return [255,138,61]; if (a<1500) return [217,66,91]; return [107,42,100]; }
+function isMega(f){ return f[9]===5 || f[8]>=100; }
+function buildLayer(W,H,pt){
+  const dpr=window.devicePixelRatio||1; const cv=MAP.layer && MAP.layer.width===W*dpr && MAP.layer.height===H*dpr ? MAP.layer : document.createElement("canvas");
+  cv.width=W*dpr; cv.height=H*dpr; const g=cv.getContext("2d"); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,W,H);
+  const zf=Math.max(0.7,Math.min(2.4,MAP.view.ppd/5)); const vis=[];
+  const arr=[...MAP.fl.values()].filter(f=>f[1]<=pt && f[1]>pt-1800).sort((a,b)=>a[1]-b[1]);
+  for (const f of arr){ const [x,y]=proj(f[3],f[2],W,H); if (x<-10||x>W+10||y<-10||y>H+10) continue;
+    const a=pt-f[1]; const [r,gg,b]=ageColor(a); const rad=Math.min(9,1.1+Math.sqrt((f[5]||100)/350)*1.1)*zf;
+    g.fillStyle=`rgba(${r},${gg},${b},${Math.max(0.3,0.95-a/2400)})`; g.beginPath(); g.arc(x,y,rad,0,7); g.fill();
+    if (isMega(f)){ g.strokeStyle="rgba(255,107,214,.85)"; g.lineWidth=1.3; g.beginPath(); g.arc(x,y,rad+3,0,7); g.stroke(); }
+    vis.push([x,y,f]); }
+  MAP.layer=cv; MAP.vis=vis; MAP.layerAt=performance.now();
+}
+function drawMap(pt){
+  const c=$("map"); const [g,W,H]=sizeCanvas(c);
+  buildBase(W,H); g.drawImage(MAP.base,0,0,W,H);
+  if (MAP.night) drawNight(g,W,H,pt);
+  if (performance.now()-MAP.layerAt>1000) buildLayer(W,H,pt);
+  if (MAP.layer) g.drawImage(MAP.layer,0,0,W,H);
+  // new flashes since the last frame pop
+  if (MAP.lastPt!=null){ for (const f of MAP.fl.values()){ if (f[1]>MAP.lastPt && f[1]<=pt){ const [x,y]=proj(f[3],f[2],W,H);
+        if (x>0&&x<W&&y>0&&y<H && MAP.pulses.length<160) MAP.pulses.push({x,y,t0:performance.now(),big:Math.min(1,(f[5]||100)/1500)}); } } }
+  MAP.lastPt = pt;
+  const now=performance.now();
+  MAP.pulses = MAP.pulses.filter(p=>now-p.t0<900);
+  for (const p of MAP.pulses){ const k=(now-p.t0)/900; g.strokeStyle=`rgba(255,240,200,${0.9*(1-k)})`; g.lineWidth=1.2;
+    g.beginPath(); g.arc(p.x,p.y,3+k*(14+16*p.big),0,7); g.stroke(); }
+  // home and rings
+  if (MAP.home && !MAP.homeHidden){ const h=MAP.home;
+    g.setLineDash([4,5]); g.lineWidth=1;
+    for (const km of [500,1000,2000,4000]){ g.strokeStyle="rgba(124,199,255,.5)"; g.beginPath(); let px=null;
+      for (let b=0;b<=360;b+=3){ const [lo,la]=destPoint(h.lat,h.lon,km,b); const [x,y]=proj(lo,la,W,H); if(px===null||Math.abs(x-px)>W/2) g.moveTo(x,y); else g.lineTo(x,y); px=x; }
+      g.stroke(); const [lo,la]=destPoint(h.lat,h.lon,km,0); const [x,y]=proj(lo,la,W,H);
+      g.fillStyle="rgba(124,199,255,.8)"; g.font="10px monospace"; g.fillText(km+" km",x+3,y-3); }
+    g.setLineDash([]); const [x,y]=proj(h.lon,h.lat,W,H);
+    g.fillStyle="#7cc7ff"; g.strokeStyle="#02030a"; g.lineWidth=2; g.beginPath(); g.moveTo(x,y-7); g.lineTo(x+6,y); g.lineTo(x,y+7); g.lineTo(x-6,y); g.closePath(); g.stroke(); g.fill();
+    g.fillStyle="#cfe9ff"; g.font="bold 11px sans-serif"; g.fillText("station",x+9,y+4); }
+  // likely-source highlight
+  if (MAP.hl && now-MAP.hl.t0<6000){ const f=MAP.fl.get(MAP.hl.id); if (f){ const [x,y]=proj(f[3],f[2],W,H); const k=((now-MAP.hl.t0)%1200)/1200;
+      g.strokeStyle="rgba(124,199,255,.95)"; g.lineWidth=2.2; g.beginPath(); g.arc(x,y,8+k*18,0,7); g.stroke();
+      g.beginPath(); g.arc(x,y,7,0,7); g.stroke();
+      if (MAP.home && !MAP.homeHidden){ const [hx,hy]=proj(MAP.home.lon,MAP.home.lat,W,H); g.setLineDash([2,4]); g.strokeStyle="rgba(124,199,255,.6)"; g.lineWidth=1;
+        g.beginPath(); g.moveTo(hx,hy); g.lineTo(x,y); g.stroke(); g.setLineDash([]); }
+      const lbl=`likely source of the click at ${utc(MAP.hl.t)}: ${MAP.hl.bin||"?"}`;
+      g.font="bold 12px sans-serif"; const tw=g.measureText(lbl).width; const bx=Math.min(W-tw-16,Math.max(6,x+14)), by=Math.max(20,y-16);
+      g.fillStyle="rgba(5,7,15,.9)"; g.fillRect(bx-6,by-14,tw+12,20); g.fillStyle="#7cc7ff"; g.fillText(lbl,bx,by); } }
+}
+function showMatch(m, e){
+  if (m.flash_id!=null) MAP.hl={id:m.flash_id, t0:performance.now(), t:e[0], bin:MAP.homeHidden?"(distance hidden)":m.bin};
+  const list=$("mlist"); const row=document.createElement("div"); row.className="mrow new";
+  row.innerHTML = matchRowHtml(m); list.prepend(row); while (list.children.length>40) list.lastChild.remove();
+  const ph = list.querySelector(".ph"); if (ph) ph.remove();
+}
+function matchRowHtml(m){
+  return `<div>${utc(m.t,true)}</div><div><span class="likely">LIKELY</span> ${m.two_band?"two-band":"confirmed"} click, ${fmt(m.peak_db,1)} dB
+    &harr; flash <span class="w">${esc(MAP.homeHidden||!m.bin ? "(distance hidden)" : m.bin)}</span>${MAP.homeHidden||!m.bin?"":" away"}${m.area_km2!=null?` &middot; ${fmt(m.area_km2)} km&sup2;`:""}${m.dur_s!=null?` &middot; ${fmt(m.dur_s,2)} s`:""}
+    &middot; off by ${fmt(m.resid_ms,1)} ms${m.counted?"":" &middot; <span title='satellite data around it not complete yet'>provisional</span>"}</div>`; }
+/* map interaction: pointer events (mouse, pen and touch), zoom buttons, wheel zoom only with Ctrl or after a click */
+function zoomAt(f, x, y){ const c=$("map"), r=c.getBoundingClientRect(), W=r.width, H=r.height;
+  if (x==null){ x=W/2; y=H/2; }
+  const [lo,la]=unproj(x,y,W,H); MAP.view.ppd=Math.max(1.5,Math.min(80,MAP.view.ppd*f)); const [lo2,la2]=unproj(x,y,W,H);
+  MAP.view.lon0+=lo-lo2; MAP.view.lat0+=la-la2; MAP.baseKey=""; MAP.layerAt=0; MAP.viewMode="custom";
+  c.style.touchAction = MAP.view.ppd > H/118*1.05 ? "none" : "pan-y"; }   // zoomed in: one-finger drag pans the map
+function showTip(x, y){ const c=$("map"), r=c.getBoundingClientRect(); const tip=$("tip");
+  if (!MAP.vis){ tip.style.display="none"; return; }
+  let best=null, bd=MAP.coarse?400:81; for (const v of MAP.vis){ const d=(v[0]-x)**2+(v[1]-y)**2; if (d<bd){bd=d;best=v;} }
+  if (!best){ tip.style.display="none"; return; } const f=best[2], pt=playNow();
+  tip.innerHTML = `<b>GOES flash</b> ${utc(f[1])} UTC (${ago(pt-f[1])} before the replay clock)<br>area lit: ${fmt(f[5])} km&sup2;<br>
+    lasted: ${fmt(f[6],2)} s &middot; ${f[7]} light pulses (groups)<br>light energy: ${fmt(f[4],1)} <span class="gloss" title="femtojoules: the tiny slice of the flash's light that reached the satellite camera">fJ</span><br>span of its light: about ${fmt(f[8])} km` +
+    (f[9] ? `<br><span style="color:#ff6bd6">${f[9]===3?"NOAA split it: too many events":f[9]===5?"NOAA split it: longer than 3.3 s":"events out of time order"}</span>`:"");
+  tip.style.display="block"; tip.style.left=Math.max(4,Math.min(x+14,r.width-270))+"px"; tip.style.top=Math.max(4,Math.min(y+10,r.height-120))+"px"; }
+(function(){ const c=$("map"); let drag=null, armed=false;
+  MAP.coarse = window.matchMedia && matchMedia("(pointer:coarse)").matches;
+  $("maphelp").innerHTML = MAP.coarse ? "drag to pan &middot; +/&minus; to zoom &middot; tap a dot" : "drag to pan &middot; Ctrl+wheel or +/&minus; to zoom (or click the map, then wheel) &middot; hover a dot";
+  c.style.touchAction = "pan-y";
+  c.addEventListener("pointerdown", e=>{ drag=[e.clientX,e.clientY,MAP.view.lon0,MAP.view.lat0,false]; c.setPointerCapture(e.pointerId); armed=true; });
+  c.addEventListener("pointermove", e=>{ const r=c.getBoundingClientRect();
+    if (!drag){ if (e.pointerType==="mouse") showTip(e.clientX-r.left, e.clientY-r.top); return; }
+    const dx=e.clientX-drag[0], dy=e.clientY-drag[1]; if (!drag[4] && dx*dx+dy*dy<36) return; drag[4]=true;
+    const v=MAP.view; const kx=Math.cos(Math.max(-60,Math.min(60,v.lat0))*Math.PI/180);
+    v.lon0 = drag[2]-dx/(v.ppd*kx); v.lat0=Math.max(-75,Math.min(75,drag[3]+dy/v.ppd)); MAP.baseKey=""; MAP.layerAt=0; MAP.viewMode="custom"; });
+  const up = e=>{ if (drag && !drag[4]){ const r=c.getBoundingClientRect(); showTip(e.clientX-r.left, e.clientY-r.top); } drag=null; };
+  c.addEventListener("pointerup", up); c.addEventListener("pointercancel", ()=>{ drag=null; });
+  c.addEventListener("wheel", e=>{ if (!e.ctrlKey && !armed) return; e.preventDefault(); const r=c.getBoundingClientRect();
+    zoomAt(e.deltaY<0?1.2:1/1.2, e.clientX-r.left, e.clientY-r.top); }, {passive:false});
+  c.addEventListener("pointerleave", e=>{ if (e.pointerType==="mouse"){ $("tip").style.display="none"; armed=false; } });
+  c.addEventListener("dblclick", ()=> setView("sat"));
+  $("z_in").onclick = ()=> zoomAt(1.5); $("z_out").onclick = ()=> zoomAt(1/1.5);
+})();
+$("v_sat").onclick = ()=> setView("sat");
+$("v_home").onclick = ()=> setView("home");
+$("v_night").onclick = ()=>{ MAP.night=!MAP.night; $("v_night").classList.toggle("on",MAP.night); };
+function applyHidden(){
+  $("v_hidehome").classList.toggle("on",MAP.homeHidden); $("v_hidehome").textContent = MAP.homeHidden?"Station hidden":"Hide station";
+  $("v_home").disabled = !MAP.home || MAP.homeHidden;
+  if (MAP.homeHidden && MAP.viewMode==="home") setView("sat");       // a home-centred view would still mark the spot
+  if (MAP.homeHidden) $("p_sun").innerHTML = "sky at the station <b>hidden</b>";
+  $("mlist").innerHTML = "";                                     // re-list matches with or without distances
+  if (MAP.glm) renderGlm(MAP.glm); }
+$("v_hidehome").onclick = ()=>{ MAP.homeHidden=!MAP.homeHidden; localStorage.setItem("sw_hide_home",MAP.homeHidden?"1":"0"); applyHidden(); };
+async function loadMapStatic(){
+  try{ const h=await (await fetch("/home.json")).json(); MAP.home=h.home; }catch(e){}
+  applyHidden();
+  for (let i=0;i<60;i++){
+    try{ const b=await (await fetch("/basemap.json")).json();
+      if (b.land){ MAP.land=b.land; MAP.states=b.states; MAP.baseKey=""; return; }
+      if (b.status && b.status!=="loading" && b.status!=="idle"){ $("mapnote").textContent="map outlines unavailable ("+b.status+"): showing a grid only"; return; }
+    }catch(e){}
+    await new Promise(r=>setTimeout(r,3000)); }
+}
+async function pollGlm(){
+  try{
+    let d = await (await fetch("/glm.json?after="+MAP.seq)).json();
+    if (d.seq!=null && d.seq < MAP.seq){ MAP.fl.clear(); MAP.seq=0; d = await (await fetch("/glm.json?after=0")).json(); }
+    MAP.glm=d; if (d.sat && d.sat!==MAP.sat){ MAP.sat=d.sat; }
+    for (const f of (d.flashes||[])) MAP.fl.set(f[0], f);
+    if (d.seq!=null) MAP.seq=d.seq;
+    const cut=playNow()-1900; for (const [k,f] of MAP.fl) if (f[1]<cut) MAP.fl.delete(k);
+    if (d.match && d.match.recent) for (const m of d.match.recent) MATCH.set(key(m.t), m);
+    MAP.layerAt=0; renderGlm(d);
+    if (d.status!=="ok" && d.status!=="off"){ clearTimeout(MAP.soon); MAP.soon=setTimeout(pollGlm, 5000); }
+  }catch(e){ $("mapnote").textContent = "satellite feed unreachable: "+e; }
+}
+function renderGlm(d){
+  const ps=$("p_sat");
+  const stxt = {ok:"live", waiting:"waiting for files", idle:"starting", stale:"refreshing (shown data is old)", offline:"offline (no internet?)", error:"error", off:"off"}[d.status] || d.status;
+  ps.innerHTML = `<span class="dot ${d.status==="ok"?"ok":d.status==="off"?"":"warn"}"></span>${esc(d.sat||"satellite")} <b>${esc(stxt)}</b>`;
+  const hidden = MAP.homeHidden || d.home_hidden;
+  if (d.sun_at_home && !hidden) $("p_sun").innerHTML = `sky at the station: <b>${esc(d.sun_at_home)}</b>`;
+  const s=d.summary;
+  $("mapnote").textContent = d.status==="off" ? "satellite view is off ("+(d.why||"")+")" :
+    `NOAA ${d.sat} GLM · ${d.files}/${d.files_expected} files of 20 s · newest ${d.newest_t?utc(d.newest_t):"–"} UTC` +
+    (d.error?` · ${d.error}`:"") + (s?` · ${fmt(s.n_flashes)} flashes in 30 min`:"") + " · outlines: Natural Earth";
+  // world tab number
+  if (s && s.covered_min) { const r = s.n_flashes/(Math.min(30,s.covered_min)*60); $("glmrate").textContent = fmt(r,1);
+    $("glmratenote").textContent = `flashes per second over the ${d.sat} view right now, vs about 44 per second for the whole Earth.`; }
+  const rg=$("rings");
+  const strongNow = (()=>{ const l = STORM && STORM.legs && STORM.legs[STORM.legs.length-1]; return l && l.conf_rate!=null ? l.conf_rate : null; })();
+  if (hidden){ rg.innerHTML = `<p class="explain">Station hidden: distance rings and the nearest-flash distance are not shown, so a screenshot cannot place the station. The map still shows every flash.</p>`; }
+  else if (!s || !s.rings){ rg.innerHTML = `<p class="explain">${d.home_known===false ? "No station file, so there are no distance rings. The map still shows every flash." :
+      d.status==="off" ? "Satellite view is off." : "Waiting for satellite files…"}</p>`; }
+  else { const mx=Math.max(1,...s.rings.map(r=>r.n));
+    rg.innerHTML = `<table class="rings"><tr><th>RING</th><th>FLASHES</th><th>PER MIN</th><th>RADIO HEARS</th></tr>` +
+      s.rings.map(r=>`<tr><td>${esc(r.ring)}</td><td>${fmt(r.n)}<div class="bar" style="width:${(r.n/mx*100).toFixed(0)}%"></div></td><td>${fmt(r.per_min,1)}</td><td title="measured share of GOES flashes this station hears at that range">${esc(r.heard_text)}</td></tr>`).join("") + "</table>" +
+      `<p class="explain" style="margin-top:8px">Nearest flash in the last 10 minutes: <b>${esc(s.nearest_10min||"none")}</b>.
+       From these rings, the radio would be expected to catch about <b class="num">${fmt(s.heard_per_min,1)}</b> flashes a minute
+       (within 4,000 km).${strongNow==null ? "" : strongNow > 1.5*s.heard_per_min + 3 ?
+         ` The watcher counted <b class="num">${fmt(strongNow)}</b> confirmed clicks in its last minute, more than that: some are big strokes beyond 4,000 km, some are flashes GOES missed, and some are not lightning at all.` :
+         strongNow < 0.67*s.heard_per_min - 3 ? ` The watcher counted only <b class="num">${fmt(strongNow)}</b> confirmed clicks in its last minute: the sky may be carrying less well, or house noise is hiding some.` : ""}</p>`; }
+  $("ringnote").textContent = "The “radio hears” column is this station's own measured hit rate against GOES at each distance. Big flashes are heard further, and the night sky carries better.";
+  const bg=$("biggest");
+  if (s && s.biggest && s.biggest.area){ const B=s.biggest;
+    const side = a => a ? Math.sqrt(a).toFixed(0) : "?";
+    bg.innerHTML = [["BIGGEST AREA", fmt(B.area.area_km2)+" km²", `like a square ${side(B.area.area_km2)} km on a side`, B.area],
+      ["LONGEST", fmt(B.duration.dur_s,2)+" s", `${B.duration.groups} light pulses; NOAA caps one flash at 3.3 s`, B.duration],
+      ["WIDEST SPAN", "~"+fmt(B.span.span_km)+" km", "rough span of its light centres", B.span],
+      ["BRIGHTEST", fmt(B.energy.energy_fJ,0)+" fJ", `fJ = femtojoules of light reaching the satellite; about ${fmt(B.energy.energy_fJ/Math.max(1,(s.typical&&s.typical.energy_fJ)||1),0)}× a typical flash now (${fmt(s.typical&&s.typical.energy_fJ,0)} fJ)`, B.energy]]
+      .map(([k,v,sub,f])=>`<div class="bf" data-fid="${f.id}"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${sub} · ${utc(f.t)} UTC${f.bin&&!hidden?" · "+esc(f.bin)+" away":""}</div></div>`).join("");
+    bg.querySelectorAll(".bf").forEach(b=> b.onclick = ()=>{ const f=MAP.fl.get(+b.dataset.fid); if (f){ MAP.view.lon0=f[3]; MAP.view.lat0=f[2]; MAP.view.ppd=Math.max(MAP.view.ppd,14); MAP.baseKey=""; MAP.layerAt=0;
+      MAP.hl={id:f[0],t0:performance.now(),t:f[1],bin:"(selected flash)"}; $("where").scrollIntoView(); } });
+  } else bg.innerHTML = `<p class="explain">No flashes yet.</p>`;
+  const mb=$("megabox");
+  const top = s && s.mega && s.mega[0];
+  const span = top ? top.span_km : 0;
+  mb.innerHTML = `<h4>MEGAFLASH WATCH</h4>` + (top ?
+    `<div class="explain">${fmt(s.n_mega)} flash${s.n_mega===1?"":"es"} look large enough to be part of a megaflash (light spread over about
+      100 km, measured roughly, or cut off at NOAA's 3.3 s limit). Most are probably pieces of big storm systems, not records.
+      The widest spans about <b class="num">${fmt(span)} km</b>.</div>
+     <div class="meter"><i style="width:${Math.min(100,span/829*100).toFixed(1)}%"></i></div>
+     <div class="rec">${fmt(span/829*100,1)}% of the world record: 829 km, eastern Texas to near Kansas City, 22 Oct 2017
+     (WMO, certified 2025). The longest-lasting flash went on for 17.102 s over Uruguay and Argentina (18 Jun 2020). Both were
+     mapped by GOES-16. Satellite processing chops giant flashes into pieces, so a real megaflash shows up here as a chain of
+     pink-ringed dots.</div>` :
+    `<div class="explain">Nothing unusually big right now. The record is 829 km (WMO): you'd see it as a chain of pink-ringed dots.</div>`);
+  renderMatch(d);
+}
+function renderMatch(d){
+  const m=d.match, nums=$("mnums"), tx=$("mtext");
+  if (!m){ nums.innerHTML=""; tx.innerHTML = d.status==="off" ? "<p>The satellite view is off, so there is nothing to match.</p>" :
+      d.home_known===false ? "<p>Matching needs the station file (distances to the flashes are worked out on this computer only).</p>" :
+      "<p>Waiting for satellite files and clicks…</p>"; drawLagHist(null); return; }
+  const ratio = m.obs && m.chance>0 ? m.obs/m.chance : null;
+  nums.innerHTML = [[fmt(m.n),"strong clicks checked"],[fmt(m.obs),"lined up with a flash"],
+     [`${fmt(m.chance,1)}<span style="font-size:14px"> ±${fmt(m.chance_sd,1)}</span>`,"expected by pure luck"],
+     [fmt(Math.max(0,m.excess||0),1),"extra matches beyond luck"+(ratio!=null?` (about ${fmt(ratio,ratio<10?1:0)}× chance)`:m.obs&&!m.chance?" (luck gave none)":"")]]
+     .map(([v,l])=>`<div class="bn"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+  let h;
+  if (!m.n) h = `<p>No strong clicks with complete satellite data around them yet. Each click needs a minute of satellite files
+      on both sides before it can be scored fairly.</p>`;
+  else if (m.excess > 2*Math.max(1,Math.sqrt(m.chance||1)) )
+    h = `<p><b>Real lightning is showing through.</b> ${m.obs} of ${m.n} strong clicks lined up with a satellite flash within
+      2,000 km, against about ${fmt(m.chance,1)} from luck alone. So roughly ${fmt(Math.max(0,m.share_corrected||0)*100,0)}% of these clicks
+      can be traced to flashes the satellite saw.</p>`;
+  else h = `<p>${m.obs} of ${m.n} strong clicks lined up, and about ${fmt(m.chance,1)} would by pure luck. <b>Not clearly more than luck
+      right now.</b> That is normal when the storms are far away: beyond 2,000 km the radio still hears big strokes, but they can't be
+      matched one by one.</p>`;
+  h += `<p class="note">Timing model: flash time + ${fmt(m.lag_ms,1)} ms offset ${m.lag_fitted?`(fitted live from the spike, z = ${fmt(m.lag_z,0)})`:"(no clear spike right now, so the default of 0 ms is used)"} +
+     3.75 ms per 1,000 km. Window ±${fmt(m.window_ms,1)} ms. Luck is measured by re-running the test with the satellite clock shifted ${m.shifts} times by 5-58 s.</p>
+     <details class="why"><summary>More detail, for the curious</summary><p class="note">${fmt(m.groups)} satellite light pulses within ${fmt(m.cap_km)} km
+     (${fmt(m.group_rate_per_s,2)}/s). A cruder luck estimate that ignores how flashes bunch together in time gives ${fmt(m.chance_poisson,1)} (an upper bound).</p></details>`;
+  tx.innerHTML = h; drawLagHist(m);
+  $("histnote").innerHTML = `Every bar counts click-and-flash pairs (each flash's first light pulse) by how far apart their timing is once
+    the travel time is taken out. Luck gives a low, roughly even floor (it can tilt when flashes bunch up in time). Lightning the radio
+    really heard piles up in a <b>spike at the receiver's timing offset</b> (ideally 0 ms; ${m.lag_fitted ? `fitted live at <b>${fmt(m.lag_ms,1)} ms</b>` : "no clear spike right now"}).
+    The shaded band is the ±${fmt(m.window_ms,1)} ms match window around ${fmt(m.lag_ms,1)} ms.`;
+  $("mchancenote").innerHTML = `Distances are given only as wide bins. A single match can still be luck: ${m.obs ?
+    `right now about <b>${fmt(Math.min(100,100*m.chance/Math.max(1,m.obs)),0)}%</b> of matches are expected to be chance.` : "there are no matches to judge yet."}`;
+  const list=$("mlist");
+  if (!list.children.length){ const rec=(m.recent||[]).slice(-12).reverse();
+    list.innerHTML = rec.length ? rec.map(r=>`<div class="mrow">${matchRowHtml(r)}</div>`).join("") :
+      `<div class="ph explain">No likely pairs yet. When a replayed click lines up with a flash, it appears here and lights up on the map.</div>`; }
+}
+function drawLagHist(m){
+  const svg=$("laghist"); clearSvg(svg); const W=svg.clientWidth||500, H=svg.clientHeight||170, P=30;
+  if (!m || !m.hist){ el(svg,"text",{x:P,y:H/2}).textContent="no pairs yet"; return; }
+  const c=m.hist.counts, n=c.length, mx=Math.max(1,...c);
+  const X=ms=>P+(ms-m.hist.lo_ms)/(n*m.hist.step_ms)*(W-P-8), Y=v=>H-20-(v/mx)*(H-34);
+  el(svg,"rect",{x:X(m.lag_ms-m.window_ms),y:8,width:X(m.lag_ms+m.window_ms)-X(m.lag_ms-m.window_ms),height:H-28,fill:"rgba(124,199,255,.09)"});
+  c.forEach((v,i)=>{ const ms=m.hist.lo_ms+i*m.hist.step_ms; el(svg,"rect",{x:X(ms-0.45),y:Y(v),width:Math.max(1,X(0.9)-X(0)),height:H-20-Y(v),fill: Math.abs(ms-m.lag_ms)<=m.window_ms ? "#7cc7ff" : "#ffd24d"}); });
+  for (const ms of [-50,-25,0,25,50]){ el(svg,"text",{x:X(ms)-8,y:H-5}).textContent=ms+" ms"; }
+  el(svg,"line",{x1:X(0),y1:8,x2:X(0),y2:H-20,stroke:"#8a93ad","stroke-dasharray":"2 3"});
+  el(svg,"text",{x:X(0)+3,y:18}).textContent="0";
+  if (Math.abs(m.lag_ms)>0.5){ el(svg,"line",{x1:X(m.lag_ms),y1:8,x2:X(m.lag_ms),y2:H-20,stroke:"#7cc7ff","stroke-dasharray":"4 3"});
+    const t=el(svg,"text",{x:X(m.lag_ms)+3,y:30}); t.textContent="offset "+fmt(m.lag_ms,1); t.style.fill="#7cc7ff"; }
+  el(svg,"text",{x:2,y:14}).textContent=mx;
+}
+
+/* ------------------------------------------------------------------ snippet viewer */
+let SNIPK=0;
+async function loadSnip(){
+  try{ const d=await (await fetch("/snip.json?kind="+SNIPK)).json(); const w=$("snipwave"), sp=$("snipspec");
+    if (!d.available){ clearSvg(w); clearSvg(sp); el(w,"text",{x:20,y:80}).textContent="no recording of this kind available"; $("snipinfo").textContent=""; return; }
+    const s=d.snip; $("snipinfo").textContent=`recorded ${utc(s.t,true)} UTC · ${fmt(s.peak_db,1)} dB · ${fmt(s.width_us)} µs wide · ${ago(Date.now()/1000-s.t)} ago`;
+    const n=s.wave.length, dt=1000/s.fs_hz;
+    drawLines(w, s.wave.map((_,i)=>((i-s.pre)*dt).toFixed(1)+" ms"), [{ys:s.wave,color:"#7cc7ff",width:1},{ys:s.env,color:"#ffd24d",width:1.2}], {ymin:-1.05,ymax:1.05,fmt:v=>v.toFixed(1)});
+    clearSvg(sp); const W=sp.clientWidth||500, H=sp.clientHeight||160, P=34; const db=s.spec_db.filter(v=>v!=null);
+    const lo=Math.min(...db), hi=Math.max(...db); const X=k=>P+(k-1)/31*(W-P-8), Y=v=>H-20-((v-lo)/(hi-lo||1))*(H-44);
+    el(sp,"rect",{x:X(2),y:22,width:X(30)-X(2),height:H-42,fill:"rgba(255,210,77,.05)"});
+    s.spec_db.forEach((v,i)=>{ if(v==null || s.spec_khz[i]>32) return; el(sp,"rect",{x:X(s.spec_khz[i])+0.5,y:Y(v),width:Math.max(1,X(1)-X(0)-1),height:H-20-Y(v),fill:s.spec_khz[i]>=23.5&&s.spec_khz[i]<25.5?"#b48cff":"#ffd24d"}); });
+    for (const k of [1,5,10,15,20,24,30]) el(sp,"text",{x:X(k)-6,y:H-5}).textContent=k;
+    el(sp,"text",{x:W-30,y:H-5}).textContent="kHz"; el(sp,"text",{x:X(2)+3,y:12}).textContent="station window 2-30 kHz";
+    const nt=el(sp,"text",{x:X(24)-8,y:12}); nt.textContent="NAA"; nt.style.fill="#b48cff";
+  }catch(e){}
+}
+document.querySelectorAll("[data-snip]").forEach(b=> b.onclick=()=>{ SNIPK=+b.dataset.snip;
+  document.querySelectorAll("[data-snip]").forEach(x=>x.classList.toggle("on",x===b)); loadSnip(); });
+
+/* ------------------------------------------------------------------ LEARN */
+const RATING = {intracloud:["NO","b-no"],cloud_to_cloud:["NO","b-no"],cloud_to_air:["NO","b-no"],negative_cg:["NO","b-no"],
+  positive_cg:["NOT RELIABLY","b-no"],anvil_crawler:["NO","b-no"],upward:["NO","b-no"],megaflash:["ONLY WITH GOES","b-part"],
+  volcanic:["ONLY BY TIMING","b-part"],dry:["NO","b-no"],heat_lightning:["NOT A TYPE","b-part"],ball_lightning:["NO","b-no"]};
+const CLOUD = (x,y,s,c) => { s=s||1; c=c||"#3a4566"; return `<g fill="${c}"><ellipse cx="${x}" cy="${y}" rx="${34*s}" ry="${13*s}"/><circle cx="${x-14*s}" cy="${y-8*s}" r="${13*s}"/><circle cx="${x+6*s}" cy="${y-13*s}" r="${16*s}"/><circle cx="${x+22*s}" cy="${y-5*s}" r="${11*s}"/></g>`; };
+const BOLT = (pts, c, w) => `<polyline points="${pts}" fill="none" stroke="${c||"#fff6c8"}" stroke-width="${w||2.2}" stroke-linejoin="round" filter="url(#gl)"/>`;
+const GROUND = `<rect x="0" y="88" width="160" height="12" fill="#0e1424"/>`;
+const DEFS = `<defs><filter id="gl" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter><radialGradient id="ball"><stop offset="0" stop-color="#fff"/><stop offset=".4" stop-color="#ffd24d"/><stop offset="1" stop-color="rgba(255,140,60,0)"/></radialGradient></defs>`;
+const T = (x,y,s,c) => `<text x="${x}" y="${y}" style="fill:${c||"#9fb0d8"};font:9px sans-serif">${s}</text>`;
+const ILLUS = {
+  intracloud: `${CLOUD(80,42,1.7,"#2c3656")}<ellipse cx="80" cy="36" rx="46" ry="18" fill="rgba(255,240,180,.25)"/>${BOLT("52,30 62,38 70,32 82,40 92,33 104,41 112,35","#fff6c8",2)}${T(52,24,"+ +","#ffd24d")}${T(98,58,"− −","#7cc7ff")}${GROUND}`,
+  cloud_to_cloud: `${CLOUD(38,40,1.1)}${CLOUD(122,36,1.1)}${BOLT("58,38 70,32 80,40 92,30 104,36")}${GROUND}`,
+  cloud_to_air: `${CLOUD(60,30,1.4)}${BOLT("70,40 76,52 72,58 84,66 90,64")}<circle cx="92" cy="64" r="3" fill="rgba(255,246,200,.5)"/>${T(98,70,"ends in air")}${GROUND}`,
+  negative_cg: `${CLOUD(80,28,1.5)}${BOLT("80,40 74,52 82,60 76,72 84,80 80,88","#fff",3)}${BOLT("76,56 66,64 68,70","#fff6c8",1.2)}${T(66,22,"− − −","#7cc7ff")}${GROUND}${T(92,84,"return stroke")}`,
+  positive_cg: `<path d="M20 30 Q60 6 150 14 L150 22 Q90 22 40 40 Z" fill="#3a4566"/>${CLOUD(34,44,1.1)}${T(108,12,"+ + +","#ffd24d")}${BOLT("138,22 132,40 140,52 132,66 138,88","#fff",3)}${T(92,60,"clear sky")}${GROUND}`,
+  anvil_crawler: `<path d="M10 26 Q80 4 155 18 L155 26 Q80 22 20 38 Z" fill="#3a4566"/>${BOLT("20,30 40,28 52,32 66,26 82,30 98,24 116,28 134,24 150,26","#fff6c8",1.6)}${BOLT("52,32 58,38 54,44","#fff6c8",1)}${BOLT("98,24 104,32 112,34","#fff6c8",1)}${BOLT("66,26 70,34 78,36","#fff6c8",1)}${GROUND}`,
+  upward: `${CLOUD(80,24,1.6)}<rect x="77" y="58" width="6" height="30" fill="#55607e"/><polygon points="80,50 76,58 84,58" fill="#55607e"/>${BOLT("80,50 76,42 82,36 78,30","#fff",2.4)}${BOLT("78,42 66,36 62,30","#fff6c8",1.2)}${BOLT("82,38 94,32 96,26","#fff6c8",1.2)}${T(88,76,"tower")}${GROUND}`,
+  megaflash: `<rect x="4" y="18" width="152" height="26" rx="12" fill="#2c3656"/>${BOLT("10,30 24,26 36,32 50,27 64,33 80,26 96,32 112,27 126,32 140,27 152,31","#fff6c8",1.8)}<line x1="10" y1="56" x2="150" y2="56" stroke="#ff6bd6"/>${T(48,68,"up to 829 km (record)","#ff6bd6")}${GROUND}`,
+  volcanic: `<polygon points="40,88 72,46 88,46 120,88" fill="#3b2a2a"/><path d="M72 46 Q60 20 80 8 Q104 18 88 46 Z" fill="#4a4048"/>${BOLT("74,30 82,22 78,16 86,10","#fff6c8",1.6)}${BOLT("84,36 92,30 90,24","#fff6c8",1.3)}<ellipse cx="80" cy="46" rx="8" ry="3" fill="#ff7a3d"/>${GROUND}`,
+  dry: `${CLOUD(70,26,1.5)}<g stroke="#5a7ab0" stroke-width="1">${[50,58,66,74,82,90].map(x=>`<line x1="${x}" y1="40" x2="${x-4}" y2="${54+(x%3)*2}"/>`).join("")}</g>${BOLT("106,36 100,52 108,62 102,76 106,88","#fff",2.4)}<path d="M100 88 Q104 76 108 88 Q112 80 114 88 Z" fill="#ff7a3d"/>${T(18,66,"rain evaporates")}${GROUND}`,
+  heat_lightning: `<rect x="0" y="62" width="160" height="26" fill="#140e1a"/>${CLOUD(122,58,0.6,"#4a3550")}<ellipse cx="122" cy="56" rx="26" ry="10" fill="rgba(255,150,90,.35)"/><circle cx="26" cy="78" r="3" fill="#9fb0d8"/><line x1="26" y1="81" x2="26" y2="88" stroke="#9fb0d8"/>${T(36,74,"too far for thunder")}${GROUND}`,
+  ball_lightning: `${CLOUD(40,22,1.0)}<circle cx="96" cy="62" r="14" fill="url(#ball)"/><circle cx="96" cy="62" r="5" fill="#fff"/>${T(70,86,"unexplained","#ffd24d")}${GROUND}`,
+};
+function illus(id){ return `<svg viewBox="0 -22 160 122" xmlns="${NS}">${DEFS}${ILLUS[id]||""}</svg>`; }
+function renderKinds(){
+  const g=$("kinds"); g.innerHTML = LEARN.kinds.map(k=>`<div class="kind" data-id="${k.id}">${illus(k.id)}<div class="nm"><span class="badge ${RATING[k.id][1]}">${RATING[k.id][0]}</span>${esc(k.name.replace(/ \(.*?\)/,"").replace(/, including.*$/,""))}</div></div>`).join("");
+  g.querySelectorAll(".kind").forEach(c=> c.onclick = ()=>{ showKind(c.dataset.id);
+    if (window.innerWidth < 820) $("kdetail").scrollIntoView({behavior:"smooth", block:"start"}); });
+  showKind("negative_cg");
+}
+function showKind(id){
+  const k=LEARN.kinds.find(x=>x.id===id); document.querySelectorAll(".kind").forEach(c=>c.classList.toggle("sel",c.dataset.id===id));
+  $("kdetail").innerHTML = `<div>${illus(id)}</div><div><h4>${esc(k.name)}<span class="bgtag">BACKGROUND SCIENCE</span></h4>
+    <div class="fact"><b>WHAT IT IS</b>${esc(k.what)}</div><div class="fact"><b>HOW COMMON</b>${esc(k.how_common)}</div>
+    <div class="fact"><b>HOW DANGEROUS</b>${esc(k.danger)}</div><div class="fact" style="color:var(--bolt)"><b>FUN FACT</b>${esc(k.fun_fact)}</div>
+    <div class="fact station"><b>CAN THIS STATION TELL? <span class="badge ${RATING[id][1]}">${RATING[id][0]}</span></b>${esc(k.can_this_station_tell)}</div>${srcLinks(k.sources)}
+    <a class="backlink" id="kback">&uarr; back to all kinds</a></div>`;
+  $("kback").onclick = ()=> $("kinds").scrollIntoView({behavior:"smooth", block:"start"});
+}
+function infoCards(arr, title, body){ return arr.map((x,i)=>`<div class="ic" data-i="${i}"><h4>${esc(x[title])}</h4><p>${esc(x[body])}</p>${x.fun_fact?`<div class="ff">${esc(x.fun_fact)}</div>`:""}${srcLinks(x.sources)}</div>`).join(""); }
+function renderTle(){
+  $("tles").innerHTML = infoCards(LEARN.upper_atmosphere,"name","what");
+  const Y=km=>300-km*2.7;   // 0..100 km
+  const s = `<svg viewBox="0 0 420 310" width="100%" id="tlediag">${DEFS}
+    <defs><linearGradient id="spr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff5a7a"/><stop offset="1" stop-color="rgba(140,40,120,.2)"/></linearGradient></defs>
+    <rect x="0" y="0" width="420" height="310" fill="#040716"/>
+    <rect x="40" y="${Y(90)}" width="380" height="${Y(80)-Y(90)}" fill="rgba(124,199,255,.07)"/><text x="414" y="${Y(90)-3}" text-anchor="end">ionosphere</text>
+    ${[0,20,40,60,80,100].map(k=>`<line x1="34" y1="${Y(k)}" x2="40" y2="${Y(k)}" stroke="#555d78"/><text x="4" y="${Y(k)+3}">${k} km</text>`).join("")}
+    <line x1="40" y1="${Y(0)}" x2="40" y2="${Y(100)}" stroke="#555d78"/>
+    <rect x="40" y="${Y(0)}" width="380" height="10" fill="#0e1424"/>
+    <g>${CLOUD(130,Y(10),2.2)}${CLOUD(300,Y(10),2.2)}</g>
+    <g class="tle-g" data-i="0"><path d="M120 ${Y(50)} q-8 20 0 ${Y(75)-Y(50)} M128 ${Y(50)} q2 18 -4 ${Y(70)-Y(50)} M136 ${Y(50)} q8 20 4 ${Y(72)-Y(50)}" stroke="url(#spr)" stroke-width="4" fill="none"/><ellipse cx="128" cy="${Y(80)}" rx="22" ry="7" fill="rgba(255,90,122,.6)"/><text x="154" y="${Y(68)}">sprites 50-90 km</text></g>
+    <g class="tle-g" data-i="1"><ellipse cx="230" cy="${Y(90)}" rx="150" ry="9" fill="none" stroke="rgba(255,120,70,.8)" stroke-width="3"/><text x="230" y="${Y(97)}" text-anchor="middle">elves ~90 km, up to 300 miles wide</text></g>
+    <g class="tle-g" data-i="2"><path d="M290 ${Y(16)} L282 ${Y(45)} L298 ${Y(45)} Z" fill="rgba(90,140,255,.75)"/><text x="278" y="${Y(40)}" text-anchor="end">blue jets to ~40-55 km</text></g>
+    <g class="tle-g" data-i="3"><path d="M345 ${Y(16)} q-14 30 -4 ${Y(85)-Y(16)} q10 -8 16 0 q4 -40 -6 ${Y(16)-Y(85)+8}" fill="rgba(120,160,255,.55)"/><text x="334" y="${Y(64)}" text-anchor="end">gigantic jets to ~90 km</text></g>
+    <g class="tle-g" data-i="4"><ellipse cx="128" cy="${Y(80)}" rx="40" ry="5" fill="rgba(255,160,120,.35)"/><text x="172" y="${Y(80)+3}">halo ~80 km</text></g>
+    <g class="tle-g" data-i="5"><text x="200" y="${Y(22)}" style="fill:#6ee7a0;font:bold 13px sans-serif">γ</text><path d="M206 ${Y(24)} l6 -14 m-6 14 l-6 -14" stroke="#6ee7a0" fill="none"/><text x="214" y="${Y(20)}">TGFs: gamma rays from inside storms</text></g>
+    <text x="100" y="${Y(3)}">thunderstorms (up to ~15 km)</text></svg>`;
+  $("tlesvg").innerHTML = s;
+  const diag=$("tlediag");
+  document.querySelectorAll("#tles .ic").forEach(c=>{ const on=()=>{ diag.classList.add("tle-dim"); diag.querySelectorAll(".tle-g").forEach(g=>g.classList.toggle("hl",g.dataset.i===c.dataset.i)); c.classList.add("hl"); };
+    const off=()=>{ diag.classList.remove("tle-dim"); c.classList.remove("hl"); };
+    c.onmouseenter=on; c.onmouseleave=off; c.onclick=on; });
+}
+let WG_NIGHT=true;
+function renderWaveguide(){
+  const ceil = WG_NIGHT ? 88 : 70, Hs=200, R=1200, cx=210, cy=R+150;
+  const arc = h => { const r=R+h*1.0; return `M ${cx-r*Math.sin(0.17)} ${cy-r*Math.cos(0.17)} A ${r} ${r} 0 0 1 ${cx+r*Math.sin(0.17)} ${cy-r*Math.cos(0.17)}`; };
+  // zig-zag between ground (h=0) and ceiling, scaled visibly
+  const hv = ceil*1.3; const pts=[]; const N=8;
+  for (let i=0;i<=N;i++){ const a=-0.165+0.33*i/N; const r=R+(i%2?hv:0); pts.push(`${(cx+r*Math.sin(a)).toFixed(1)},${(cy-r*Math.cos(a)).toFixed(1)}`); }
+  const path = "M"+pts.join(" L");
+  $("wgsvg").innerHTML = `<svg viewBox="0 0 420 ${Hs}" width="100%">${DEFS}<rect width="420" height="${Hs}" fill="#040716"/>
+    <path d="${arc(hv)} L 420 0 L 0 0 Z" fill="${WG_NIGHT?"rgba(124,199,255,.10)":"rgba(255,210,77,.12)"}"/>
+    <path d="${arc(hv)}" stroke="${WG_NIGHT?"#7cc7ff":"#ffd24d"}" stroke-width="2" fill="none"/>
+    <path d="${arc(0)} L 420 ${Hs} L 0 ${Hs} Z" fill="#0e1424"/>
+    <path id="wgz" d="${path}" stroke="rgba(255,246,200,${WG_NIGHT?0.9:0.55})" stroke-width="1.4" fill="none" stroke-dasharray="4 3"/>
+    <circle r="5" fill="#fff" filter="url(#gl)"><animateMotion dur="${WG_NIGHT?3:3.6}s" repeatCount="indefinite"><mpath href="#wgz"/></animateMotion></circle>
+    <text x="14" y="16">ionosphere D region: ~${WG_NIGHT?"85-90":"70"} km (${WG_NIGHT?"night":"day"})</text>
+    <text x="${cx-170}" y="${Hs-8}">storm</text><text x="${cx+130}" y="${Hs-8}">our antenna</text></svg>`;
+  $("wgtext").innerHTML = WG_NIGHT ? `<p><b>Night:</b> without sunlight the lowest layer of the ionosphere fades. The radio "ceiling" rises to about
+    85-90 km and the waves lose less energy per bounce, so storms thousands of km away come in loud. Far-away sferics can end in a falling
+    <b>tweek</b> at night.</p>` : `<p><b>Day:</b> sunlight ionizes the air lower down, pulling the ceiling to about 70 km. The waves rub against a
+    thicker, lossier layer and distant storms fade. That is why the watcher compares each hour with the same hour on the previous days when it has enough history
+    (otherwise with the median of the last 6 hours).</p>`;
+  $("wg_day").classList.toggle("on",!WG_NIGHT); $("wg_night").classList.toggle("on",WG_NIGHT);
+}
+$("wg_day").onclick=()=>{WG_NIGHT=false; renderWaveguide();}; $("wg_night").onclick=()=>{WG_NIGHT=true; renderWaveguide();};
+function renderRuler(){
+  const X=k=>20+k/32*380; const band=(a,b,y,c,t)=>`<rect x="${X(a)}" y="${y}" width="${Math.max(2,X(b)-X(a))}" height="12" rx="3" fill="${c}"/><text x="${X(a)}" y="${y-3}">${t}</text>`;
+  $("ruler").innerHTML = `<svg viewBox="0 0 420 230" width="100%"><rect width="420" height="230" fill="#040716"/>
+    ${band(2,30,26,"rgba(255,210,77,.25)","this station listens: 2-30 kHz")}
+    ${band(5,10,58,"#ffd24d","sferics are loudest: ~5-10 kHz")}
+    ${band(1.6,1.9,90,"#ff9b4d","tweek cutoff ~1.6-1.9 kHz")}
+    ${band(1,30,122,"rgba(180,140,255,.35)","whistlers 1-30 kHz (loudest 3-5)")}
+    ${band(3,5,122,"#b48cff","")}
+    ${band(0.06,3,154,"#ff7a76","mains hum: 60 Hz and harmonics")}
+    ${band(23.9,25.3,186,"#7cc7ff","")}<text x="${X(23.6)}" y="183" text-anchor="end">Navy: NAA 24.0, NLK 24.8, NML 25.2 kHz</text>
+    <line x1="20" y1="214" x2="400" y2="214" stroke="#555d78"/>${[0,5,10,15,20,25,30].map(k=>`<line x1="${X(k)}" y1="210" x2="${X(k)}" y2="218" stroke="#555d78"/><text x="${X(k)-6}" y="228">${k}</text>`).join("")}
+    <text x="388" y="228">kHz</text></svg>`;
+}
+function renderPlainCards(id, arr){ $(id).innerHTML = infoCards(arr,"topic","text"); }
+function renderSafetyCalc(){ const s=+$("fb_s").value||0; const mi=s/5, km=s/3;
+  $("fb_out").textContent = `${mi.toFixed(1)} miles · ${km.toFixed(1)} km`;
+  $("fb_adv").innerHTML = s<=50 ? `<p class="reason bad"><b>If you can hear the thunder, go indoors now.</b> You are close enough to be struck:
+      lightning can reach 10 miles or more from a storm. Stay inside until 30 minutes after the last thunder.</p>`
+    : `<p class="reason">Beyond about 10 miles thunder is usually too faint to hear, so you may be counting a different rumble.
+      If you do hear thunder, go indoors now, whatever the count, and wait 30 minutes after the last thunder.</p>`; }
+$("fb_s").oninput = renderSafetyCalc;
+document.querySelectorAll("#tabs button").forEach(b=> b.onclick=()=>{ document.querySelectorAll("#tabs button").forEach(x=>x.classList.toggle("on",x===b));
+  document.querySelectorAll(".tabpanel").forEach(p=>p.classList.toggle("show", p.id==="tab-"+b.dataset.tab)); });
+{ const m = location.hash.match(/^#learn-(\w+)/); if (m){ const b=document.querySelector(`#tabs button[data-tab="${m[1]}"]`); if (b){ b.click(); setTimeout(()=>$("learn").scrollIntoView(),50); } } }
+/* did you know ticker + Earth counter */
+let DYK=Math.floor(Math.random()*LEARN.did_you_know.length);
+function nextDyk(){ const t=$("dyk_t"); t.classList.add("fade"); setTimeout(()=>{ const x=LEARN.did_you_know[DYK++%LEARN.did_you_know.length];
+  t.innerHTML = esc(x.text)+` <a href="${esc(x.source)}" target="_blank" rel="noopener noreferrer">source</a>`; t.classList.remove("fade"); }, 450); }
+const T0 = Date.now();
+
+/* ------------------------------------------------------------------ main loop */
+function frame(){
+  const pt = playNow();
+  if (evAvail){
+    if (playIdx<0){ playIdx=0; while (playIdx<EV.length && EV[playIdx][0] <= pt) playIdx++; lastPlayed=pt; }
+    const jump = pt - (lastPlayed||pt) > 2;
+    while (playIdx<EV.length && EV[playIdx][0] <= pt){ if (!jump || EV[playIdx][0] > pt-0.3) emit(EV[playIdx]); playIdx++; }
+    lastPlayed = pt;
+  }
+  drawSky(pt); drawStrip(pt); updateCounters(pt);
+  const mr=$("map").getBoundingClientRect(); if (mr.bottom>0 && mr.top<innerHeight+200) drawMap(pt);
+  $("earthcount").textContent = Math.floor((Date.now()-T0)/1000*44).toLocaleString("en-US");
+  requestAnimationFrame(frame);
+}
+renderKinds(); renderTle(); renderWaveguide(); renderRuler();
+renderPlainCards("radiocards", LEARN.radio_side); renderPlainCards("worldcards", LEARN.where); renderPlainCards("safetycards", LEARN.safety);
+renderSafetyCalc(); nextDyk(); setInterval(nextDyk, 9000);
+setView("sat");
+loadMapStatic();
+poll(); setInterval(poll, 5000);
+pollEvents(); setInterval(pollEvents, 5000);
+pollGlm(); setInterval(pollGlm, 20000);
+loadSnip(); setInterval(loadSnip, 60000);
+requestAnimationFrame(frame);
 </script>
 </body>
 </html>

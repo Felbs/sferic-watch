@@ -138,11 +138,11 @@ def test_confirmed_with_counts_by_ring_and_no_position_in_the_row():
     res = gc.check_alert(row, [row], src, HOME, now=T + 3600)
     assert res["status"] == "done"
     r = res["row"]
-    assert r["verdict"] == "confirmed" and r["confirmed_ring_km"] == 500 and r["satellite"] == "GOES-19"
+    assert r["verdict"] == "confirmed" and r["confirmed_ring_km"] == 500 and r["satellite"] == "GOES-19 + GOES-18"
     assert r["alert"]["within_km"] == {"500": 240, "1000": 240, "2000": 240, "4000": 540}
     assert r["reference"]["within_km"] == {"500": 0, "1000": 0, "2000": 0, "4000": 300}
-    assert r["alert"]["files"] == r["alert"]["files_expected"] == 60 and r["nearest_flash"] == "250-500 km"
-    assert r["per_min_within_1000km"] == [12.0, 0.0] and src.sats == {19}
+    assert r["alert"]["files"] == r["alert"]["files_expected"] == 120 and r["nearest_flash"] == "250-500 km"
+    assert r["per_min_within_1000km"] == [12.0, 0.0] and src.sats == {19, 18}
     text = json.dumps(r)
     assert "nearest_km" not in text and "lat" not in text and "lon" not in text
     assert str(HOME[0]) not in text and str(HOME[1]) not in text
@@ -178,14 +178,14 @@ def test_pending_before_the_window_is_over_and_while_files_are_missing():
     assert res["status"] == "pending" and src.gets == 0                 # did not even ask
     late = storm_source(missing=lambda ts: ts >= T)                     # the last 5 minutes are not published yet
     res = gc.check_alert(row, [row], late, HOME, now=T + 600)
-    assert res["status"] == "pending" and "45 of 60" in res["why"]
+    assert res["status"] == "pending" and "90 of 120" in res["why"]
 
 
 def test_unknown_when_files_never_came_or_home_is_not_covered():
     row = rise()
     gone = storm_source(missing=lambda ts: ts >= T - 600)
     r = gc.check_alert(row, [row], gone, HOME, now=T + 7 * 3600)["row"]
-    assert r["verdict"] == "unknown" and r["why"] == "no_satellite_data" and r["alert"]["files"] == 15
+    assert r["verdict"] == "unknown" and r["why"] == "no_satellite_data" and r["alert"]["files"] == 30
     noref = storm_source(missing=lambda ts: ts < T - 3000)
     r = gc.check_alert(row, [row], noref, HOME, now=T + 3600)["row"]
     assert r["verdict"] == "unknown" and r["why"] == "no_reference_data"
@@ -199,7 +199,7 @@ def test_a_few_broken_files_are_tolerated_as_missing():
     row = rise()
     src = storm_source(broken=lambda ts: T - 100 <= ts < T)             # 5 of 60
     r = gc.check_alert(row, [row], src, HOME, now=T + 3600)["row"]
-    assert r["verdict"] == "confirmed" and r["alert"]["files"] == 55 and r["alert"]["within_km"]["500"] == 220
+    assert r["verdict"] == "confirmed" and r["alert"]["files"] == 110 and r["alert"]["within_km"]["500"] == 220
 
 
 def test_unreachable_source_raises_and_writes_nothing(tmp_path):
@@ -215,11 +215,11 @@ def test_verdicts_are_stored_once_and_reused_without_downloads(tmp_path):
     row = rise()
     src = storm_source()
     res = gc.check_and_store(row, [row], str(tmp_path), src, HOME, now=T + 3600)
-    assert res["row"]["verdict"] == "confirmed" and src.gets == 120
+    assert res["row"]["verdict"] == "confirmed" and src.gets == 240
     lines = (tmp_path / gc.CHECKED_NAME).read_text().splitlines()
     assert len(lines) == 1 and json.loads(lines[0])["verdict"] == "confirmed"
     again = gc.check_and_store(row, [row], str(tmp_path), src, HOME, now=T + 7200)
-    assert again.get("stored") and again["row"] == res["row"] and src.gets == 120
+    assert again.get("stored") and again["row"] == res["row"] and src.gets == 240
     gc.check_and_store(row, [row], str(tmp_path), src, HOME, now=T + 7200, recheck=True)
     assert len((tmp_path / gc.CHECKED_NAME).read_text().splitlines()) == 2
     assert sorted(p.name for p in tmp_path.iterdir()) == [gc.CHECKED_NAME]          # no cache, no temp files
@@ -239,7 +239,7 @@ def test_overlapping_windows_share_downloads():
     gc.check_alert(rows[0], rows, src, HOME, now=T + 3600, cache=cache)
     first = src.gets
     gc.check_alert(rows[1], rows, src, HOME, now=T + 3600, cache=cache)
-    assert first == 120 and src.gets - first == 18                       # 6 new minutes; the reference is the same
+    assert first == 240 and src.gets - first == 36                       # 6 new minutes; the reference is the same
 
 
 # ---------------------------------------------------------------- report and command line
@@ -280,3 +280,58 @@ def test_history_command_on_canned_files(tmp_path, monkeypatch, capsys):
     assert gc.main(["history", "--state-dir", str(tmp_path)]) == 0       # all stored: no network needed
     assert gc.main(["history", "--state-dir", str(tmp_path), "--recheck", "--no-write"]) == 3
     assert "STOPPED: NOAA bucket not reachable" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- two satellites
+
+def test_both_satellites_are_used_and_a_flash_seen_by_both_counts_once():
+    assert gc.sats_for((35.0, -90.0)) == [19, 18] and gc.sats_for((40.0, -125.0)) == [18, 19]
+    assert gc.sats_for((48.0, 11.0)) == []
+    lon = np.array([-70.0, -100.0, -110.0, -130.0])
+    m19, m18 = gc.owner_mask(19, lon, [19, 18]), gc.owner_mask(18, lon, [19, 18])
+    assert m19.tolist() == [True, True, False, False] and (m19 ^ m18).all()      # every flash has one owner
+    assert gc.owner_mask(18, lon, [18]).all()                                      # alone it keeps everything
+
+
+class TwoSatSource(FakeSource):
+    """GOES-19 sees the near storm (east), GOES-18 a western one; ``gone18`` = GOES-18 never publishes."""
+
+    def __init__(self, gone18=False, **kw):
+        super().__init__(lambda ts: [], **kw)
+        self.gone18 = gone18
+
+    def list(self, sat, w0, w1):
+        if sat == 18 and self.gone18:
+            self.sats.add(sat)
+            return []
+        return [(k.replace("_G19_", f"_G{sat}_"), t) for k, t in super().list(sat, w0, w1)]
+
+    def get(self, sat, key):
+        self.gets += 1
+        ts = gc.key_start(key)
+        alert = T - gc.PRE_S <= ts < T + gc.POST_S
+        near = [300.0] * (4 if alert else 0)
+        lat = HOME[0] + np.asarray(near, float) / DEG_KM
+        lon = np.full(len(near), HOME[1])
+        west = 3 if alert else 0                       # a storm far west that only GOES-18 counts
+        lat = np.concatenate([lat, np.full(west, HOME[0])])
+        lon = np.concatenate([lon, np.full(west, -120.0)])
+        return glm_bytes(lat, lon)
+
+
+def test_two_satellites_add_the_west_without_double_counting():
+    row = rise()
+    r = gc.check_alert(row, [row], TwoSatSource(), HOME, now=T + 3600)["row"]
+    # 60 alert files per satellite; each serves 4 near + 3 western flashes, each kept by one satellite only
+    assert r["verdict"] == "confirmed" and r["alert"]["within_km"]["500"] == 240
+    assert r["alert"]["flashes_in_view"] == 60 * 7 and r["satellite"] == "GOES-19 + GOES-18"
+
+
+def test_a_satellite_that_never_publishes_is_left_out():
+    row = rise()
+    src = TwoSatSource(gone18=True)
+    res = gc.check_alert(row, [row], src, HOME, now=T + 600)
+    assert res["status"] == "pending"                                   # still hoping for GOES-18
+    r = gc.check_alert(row, [row], src, HOME, now=T + gc.POST_S + gc.SECONDARY_WAIT_S + 1)["row"]
+    assert r["verdict"] == "confirmed" and r["satellite"] == "GOES-19" and r["satellites_missing"] == ["GOES-18"]
+    assert r["alert"]["flashes_in_view"] == 60 * 7                      # alone, GOES-19 keeps the western flashes

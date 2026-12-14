@@ -318,12 +318,14 @@ def test_feed_step_with_a_stand_in_source(sp, tmp_path, monkeypatch):
 
     class Src:
         def list(self, sat, w0, w1):
+            if sat != 19:
+                return []                                   # the second satellite has nothing here
             return [(f"k{i}", now - 20 * (i + 1)) for i in range(5)]
 
         def get(self, sat, key):
             return key.encode()
 
-    def fake_decode(data, sat, home=None, cap_km=2000.0):
+    def fake_decode(data, sat, home=None, cap_km=2000.0, sats=None):
         i = int(data.decode()[1:])
         t0 = now - 20 * (i + 1)
         fl = _flashes([600.0 + 100 * i, 3000.0])
@@ -339,7 +341,7 @@ def test_feed_step_with_a_stand_in_source(sp, tmp_path, monkeypatch):
     feed = sp.GlmFeed(source=Src(), home=HOME, events=tail)
     feed.step(now=now)
     p = sp._clean(feed.payload(after=0, now=now))
-    assert p["status"] == "ok" and p["files"] == 5 and len(p["flashes"]) == 10
+    assert p["status"] == "ok" and p["files"] == 5 and len(p["flashes"]) == 10 and p["sats"] == "GOES-19 + GOES-18"
     assert p["summary"]["rings"][1]["n"] == 4 and p["summary"]["rings"][2]["n"] == 1 and p["summary"]["nearest"] == "500-1000 km"
     assert p["match"]["recent"] and p["match"]["recent"][0]["bin"] == "500-1000 km"
     assert "41.23" not in json.dumps(p) and "dist_km" not in json.dumps(p)
@@ -359,7 +361,7 @@ def _populated_server(sp, tmp_path, monkeypatch, show_home):
     lon = np.array([HOME[1] + 0.3, HOME[1] + 0.5, HOME[1] + 6.7])
     d = np.array([300.0, 345.0, 560.0])
 
-    def fake_decode(data, sat, home=None, cap_km=2000.0):
+    def fake_decode(data, sat, home=None, cap_km=2000.0, sats=None):
         n = 3
         ft = t0 + np.array([1.0, 3.0, 6.0])
         fl = {"t": ft, "t_last": ft + 0.4, "lat": lat, "lon": lon, "energy_J": np.full(n, 2e-13),
@@ -369,7 +371,7 @@ def _populated_server(sp, tmp_path, monkeypatch, show_home):
 
     class Src:
         def list(self, sat, w0, w1):
-            return [(f"f{k}", now - 20 * k) for k in range(1, 15)]
+            return [(f"f{k}", now - 20 * k) for k in range(1, 15)] if sat == 19 else []
 
         def get(self, sat, key):
             return b"x"
@@ -428,3 +430,44 @@ def test_server_hide_home_redacts_glm(sp, tmp_path, monkeypatch):
         srv.shutdown()
         srv.server_close()
         srv.glm_feed.stop()
+
+
+def test_decode_keeps_only_the_flashes_this_satellite_owns(sp):
+    """With both satellites in use, a file keeps only the flashes nearer to its own satellite (and their groups)."""
+    import io as _io
+    h5py = pytest.importorskip("h5py")
+    gf = sp._glm_fetch()
+    f = {"t": np.array([1.0, 2.0]), "t_last": np.array([1.1, 2.1]), "lat": np.array([30.0, 30.0]),
+         "lon": np.array([-80.0, -120.0]), "energy_J": np.ones(2), "area_m2": np.ones(2), "quality": np.zeros(2, int),
+         "uid": np.array([5, 6])}
+    g = {"t": np.array([1.0, 2.0, 2.01]), "lat": np.array([30.0, 30.0, 30.0]), "lon": np.array([-80.0, -120.0, -120.0]),
+         "energy_J": np.ones(3), "area_m2": np.ones(3), "quality": np.zeros(3, int), "parent_uid": np.array([5, 6, 6])}
+
+    def fake_read(_buf, _sat):
+        return {"flash": dict(f), "group": dict(g), "cov0": 0.0, "cov1": 20.0}
+    old = gf.read_glm
+    gf.read_glm = fake_read
+    try:
+        e = sp.decode_glm(b"", 19, home=(30.0, -85.0), cap_km=5000.0, sats=[19, 18])
+        w = sp.decode_glm(b"", 18, home=(30.0, -85.0), cap_km=5000.0, sats=[19, 18])
+        alone = sp.decode_glm(b"", 18, home=(30.0, -85.0), cap_km=5000.0, sats=[18])
+    finally:
+        gf.read_glm = old
+    assert e["flash"]["lon"].tolist() == [-80.0] and len(e["group"]["t"]) == 1
+    assert w["flash"]["lon"].tolist() == [-120.0] and len(w["group"]["t"]) == 2
+    assert len(alone["flash"]["t"]) == 2
+
+
+def test_feed_uses_a_locked_night_calibration_as_its_default(sp, tmp_path):
+    (tmp_path / "events.jsonl").write_text("")
+    feed = sp.GlmFeed(source=FakeSource(), home=HOME, events=sp.EventTail(tmp_path / "events.jsonl"))
+    assert feed._calibration() == (sp.LAG_PRIOR_S, None)
+    (tmp_path / "lag_calib.json").write_text(json.dumps({"lag_ms": -9.6, "z": 12.0, "locked": False,
+                                                         "days_with_clicks": 2, "n_clicks": 300}))
+    assert feed._calibration()[0] == sp.LAG_PRIOR_S                 # not locked: still the default
+    import os as _os
+    (tmp_path / "lag_calib.json").write_text(json.dumps({"lag_ms": -9.6, "z": 12.0, "locked": True,
+                                                         "days_with_clicks": 4, "n_clicks": 900}))
+    _os.utime(tmp_path / "lag_calib.json", (1, 2))
+    lag, info = feed._calibration()
+    assert lag == pytest.approx(-0.0096) and info["days_with_clicks"] == 4

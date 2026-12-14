@@ -555,15 +555,23 @@ def _glm_fetch():
     return glm_fetch
 
 
-def decode_glm(data, sat, home=None, cap_km=MATCH_CAP_KM):
+def decode_glm(data, sat, home=None, cap_km=MATCH_CAP_KM, sats=None):
     """One GLM L2 LCFA file (bytes) -> {"flash": {...}, "group": {...}} with plain numpy arrays.
 
     flash: t, t_last, lat, lon, energy_J, area_km2, quality, n_groups, span_km (about twice the farthest group from
     the flash centroid), dist_km (only with home; never leaves this process). group: t, dist_km, flash (index into
-    the flash arrays), only for groups within ``cap_km`` of home (the matcher's), empty without home."""
+    the flash arrays), only for groups within ``cap_km`` of home (the matcher's), empty without home. With ``sats``
+    (several satellites used together) only the flashes this satellite owns are kept (glm_check.owner_mask), so a
+    flash both satellites saw appears once."""
     glm_fetch = _glm_fetch()
     d = glm_fetch.read_glm(io.BytesIO(data), sat)
     f, g = d["flash"], d["group"]
+    if sats and len(sats) > 1 and len(f["t"]):
+        m = glm_check.owner_mask(sat, f["lon"], sats)
+        keep_uid = np.asarray(f["uid"])[m]
+        f = {k: np.asarray(v)[m] for k, v in f.items()}
+        mg = np.isin(np.asarray(g["parent_uid"]), keep_uid)
+        g = {k: np.asarray(v)[mg] for k, v in g.items()}
     nf = len(f["t"])
     out = {"cov0": d.get("cov0"), "cov1": d.get("cov1")}
     if nf == 0:
@@ -771,14 +779,15 @@ def _cat(parts, keys):
 
 class GlmFeed:
     """Live GOES GLM for the page: a background thread that, while a page has asked in the last GLM_ACTIVE_S
-    seconds, fetches the newest 20 s files of the satellite that sees home (GOES-19 without home), decodes them in
+    seconds, fetches the newest 20 s files of both GOES satellites (each flash kept once, by owner_mask), decodes them in
     memory, keeps GLM_WINDOW_S of them, and re-runs the summary and the click matcher. ``source`` is a
     glm_check.NoaaSource (or a stand-in with ``list(sat, w0, w1)`` and ``get(sat, key)``)."""
 
     def __init__(self, source=None, home=None, events=None, window_s=GLM_WINDOW_S, workers=4):
         self.source = source if source is not None else glm_check.NoaaSource(timeout=30.0, tries=2)
         self.home = home
-        self.sat = (glm_check.pick_satellite(home) if home else None) or 19
+        self.sats = (glm_check.sats_for(home) if home else None) or [19, 18]
+        self.sat = self.sats[0]                        # the one that sees home best: the matcher's clock of coverage
         self.events = events                           # an EventTail (or None: no matcher)
         self.window_s, self.workers = window_s, workers
         self.files = {}                                # key -> {"start", "seq", "flash", "group"}
@@ -821,31 +830,36 @@ class GlmFeed:
                 self.status = "stale" if self.files else "idle"
             self._wake.wait(GLM_CYCLE_S)
 
-    def add_file(self, key, start, data):
-        dec = decode_glm(data, self.sat, self.home)
+    def add_file(self, key, start, data, sat=None):
+        sat = self.sat if sat is None else sat
+        dec = decode_glm(data, sat, self.home, sats=self.sats)
         fl = dec["flash"]
         with self.lock:
             n = len(fl["t"])
             fl["id"] = np.arange(self.next_id, self.next_id + n)
             self.next_id += n
             self.seq += 1
-            self.files[key] = {"start": float(start), "seq": self.seq, "flash": fl, "group": dec["group"]}
+            self.files[key] = {"start": float(start), "seq": self.seq, "flash": fl, "group": dec["group"], "sat": sat}
 
     def step(self, now=None):
         now = time.time() if now is None else now
-        try:
-            keys = self.source.list(self.sat, now - self.window_s - GLM_CYCLE_S, now + GLM_CYCLE_S)
-        except glm_check.SourceError as e:
-            self.status, self.error = "offline", str(e)
-            self._refresh(now)
-            return
-        want = [(k, ts) for k, ts in keys if ts >= now - self.window_s and k not in self.files
+        keys = []
+        for s in self.sats:
+            try:
+                keys += [(s, k, ts) for k, ts in self.source.list(s, now - self.window_s - GLM_CYCLE_S,
+                                                                   now + GLM_CYCLE_S)]
+            except glm_check.SourceError as e:
+                if s == self.sat:                      # the main satellite is needed; a second one is a bonus
+                    self.status, self.error = "offline", str(e)
+                    self._refresh(now)
+                    return
+        want = [(s, k, ts) for s, k, ts in keys if ts >= now - self.window_s and k not in self.files
                 and self.failed.get(k, 0) < 2]
 
-        def get(kt):
-            k, ts = kt
+        def get(skt):
+            s, k, ts = skt
             try:
-                self.add_file(k, ts, self.source.get(self.sat, k))
+                self.add_file(k, ts, self.source.get(s, k), s)
                 return None
             except Exception as e:                     # noqa: BLE001 - one bad file is skipped
                 self.failed[k] = self.failed.get(k, 0) + 1
@@ -864,7 +878,8 @@ class GlmFeed:
 
     # ----------------------------------------------------------------- derived
     def _slots(self):
-        return {int(round(v["start"] / GLM_CYCLE_S)) for v in self.files.values()}
+        """The 20 s slots the main satellite covers (the matcher's and the summary's minutes)."""
+        return {int(round(v["start"] / GLM_CYCLE_S)) for v in self.files.values() if v.get("sat", self.sat) == self.sat}
 
     def _refresh(self, now):
         with self.lock:
@@ -889,13 +904,32 @@ class GlmFeed:
         self.summary["covered_min"] = round(cover_s / 60.0, 1)
         self.match = self._match(grp, fl, slots) if self.home is not None and self.events is not None else None
 
+    def _calibration(self):
+        """(prior_s, info): the night-by-night offset of tools/lag_calib.py (lag_calib.json beside events.jsonl)
+        when it is locked, else the default LAG_PRIOR_S. Re-read only when the file changes."""
+        path = Path(self.events.path).parent / "lag_calib.json"
+        try:
+            mt = path.stat().st_mtime
+        except OSError:
+            return LAG_PRIOR_S, None
+        if getattr(self, "_cal_mtime", None) != mt:
+            try:
+                p = json.loads(path.read_text())
+                info = {k: p.get(k) for k in ("lag_ms", "z", "days_with_clicks", "n_clicks", "locked")}
+            except (OSError, ValueError):
+                p, info = {}, None
+            lag = float(p["lag_ms"]) / 1e3 if p.get("locked") and p.get("lag_ms") is not None else LAG_PRIOR_S
+            self._cal, self._cal_mtime = (lag, info), mt
+        return self._cal
+
     def _match(self, grp, fl, slots):
         rows = self.events.poll()
+        prior, cal = self._calibration()
         strong = [r for r in rows if r[3] & (F_CONF | F_COINC)]
         if not strong:
-            return {"n": 0, "obs": 0, "chance": 0.0, "recent": [], "hist": None, "lag_ms": LAG_PRIOR_S * 1e3,
-                    "lag_fitted": False, "groups": int(len(grp["t"])), "cap_km": MATCH_CAP_KM,
-                    "window_ms": MATCH_W_S * 1e3}
+            return {"n": 0, "obs": 0, "chance": 0.0, "recent": [], "hist": None, "lag_ms": prior * 1e3,
+                    "lag_fitted": False, "lag_prior_ms": round(prior * 1e3, 2), "calibration": cal,
+                    "groups": int(len(grp["t"])), "cap_km": MATCH_CAP_KM, "window_ms": MATCH_W_S * 1e3}
         ev_t = np.array([r[0] for r in strong])
         if slots:
             pad = int(math.ceil(CTRL_PAD_S / GLM_CYCLE_S))
@@ -905,7 +939,7 @@ class GlmFeed:
             eligible = np.zeros(len(ev_t), bool)
         ft, fd = first_groups(grp["t"], grp["dist_km"], grp["flash_id"])
         h = lag_histogram(ev_t[eligible], ft, fd)
-        lag, z, used = fit_lag(h)
+        lag, z, used = fit_lag(h, prior=prior)
         m = match_clicks(ev_t, grp["t"], grp["dist_km"], grp["flash_id"], lag=lag, eligible=eligible)
         idmap = {int(i): k for k, i in enumerate(fl["id"])} if len(fl["t"]) else {}
         recent = []
@@ -929,6 +963,7 @@ class GlmFeed:
                 "share_corrected": m["share_corrected"], "shifts": m["shifts"],
                 "chance_poisson": round(m["n"] * p1, 2), "groups": int(len(grp["t"])),
                 "group_rate_per_s": round(lam, 3), "lag_ms": round(lag * 1e3, 2), "lag_fitted": bool(used),
+                "lag_prior_ms": round(prior * 1e3, 2), "calibration": cal,
                 "lag_z": round(z, 1), "hist": {"lo_ms": -LAG_HALF_S * 1e3, "step_ms": LAG_STEP_S * 1e3,
                                                 "counts": h.tolist()},
                 "cap_km": MATCH_CAP_KM, "window_ms": MATCH_W_S * 1e3, "v_frac": V_FRAC,
@@ -944,8 +979,9 @@ class GlmFeed:
             for v in new:
                 rows += flash_rows(v["flash"])
             newest = max((v["start"] for v in files), default=None)
-        return {"status": self.status, "error": self.error, "sat": f"GOES-{self.sat}", "window_s": self.window_s,
-                "files": len(files), "files_expected": int(self.window_s / GLM_CYCLE_S),
+        return {"status": self.status, "error": self.error, "sat": f"GOES-{self.sat}",
+                "sats": glm_check.sat_label(self.sats), "window_s": self.window_s,
+                "files": len(files), "files_expected": int(self.window_s / GLM_CYCLE_S) * len(self.sats),
                 "newest_t": None if newest is None else newest + GLM_CYCLE_S, "seq": self.seq,
                 "home_known": self.home is not None, "now": now,
                 "sun_at_home": _sun_state(self.home, now), "fields": FLASH_FIELDS, "flashes": rows,

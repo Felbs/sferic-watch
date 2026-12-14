@@ -27,9 +27,11 @@ low-cloud ones always), the radio hears single big strokes from far beyond 2000 
 ("much more than usual"), not a distance. A confirmation is not proof either that the radio heard THAT lightning; it
 says real lightning rose in range at the same time.
 
-Data: NOAA's public bucket of the satellite that sees home (GOES-19, else GOES-18), plain HTTPS, no account. Whole
-files are fetched, chosen by TIME only; nothing about this station is sent. The files (0.3 MB per 20 s, about 36 MB
-for one alert) are read in memory and never written to disk. GLM files appear about half a minute after their 20 s
+Data: NOAA's public buckets of BOTH lightning satellites (GOES-19 east and GOES-18 west; each flash is counted once,
+by the satellite nearer to it in longitude), plain HTTPS, no account. A satellite whose files stay missing is left
+out of that check (``satellites_missing``) and the other one decides alone. Whole
+files are fetched, chosen by TIME only; nothing about this station is sent. The files (0.3 MB per 20 s per satellite,
+about 70 MB for one alert) are read in memory and never written to disk. GLM files appear about half a minute after their 20 s
 end; an alert whose windows are not complete yet gives ``{"status": "pending"}`` and no row, so the caller tries
 again later.
 
@@ -70,6 +72,7 @@ SLOT_S = 20                                      # one GLM file
 MIN_COVER = 0.8                                  # share of a window's files that must exist
 READY_S = 120                                    # do not even ask before the window is this long over
 GIVE_UP_S = 6 * 3600                             # files still missing after this: unknown, not pending
+SECONDARY_WAIT_S = 15 * 60                       # ...but a second satellite late by this much is left out
 NEAREST_EDGES = (250, 500, 1000, 2000, 4000)
 # satellite: (bucket, longitude under the satellite). Rough field of view: 52 deg of latitude, 60 deg of longitude.
 SATS = {19: ("noaa-goes19", -75.2), 18: ("noaa-goes18", -137.0)}
@@ -104,6 +107,36 @@ def pick_satellite(home) -> int | None:
         if abs(home[0]) <= FOV_LAT and dlon <= FOV_DLON and (best is None or dlon < best[0]):
             best = (dlon, sat)
     return None if best is None else best[1]
+
+
+def sats_for(home) -> list[int]:
+    """Every satellite to use for home: the one that sees it best first, then the others (GOES-18 adds the storms
+    in the west that GOES-19 sees only at a slant, or not at all). Empty when no satellite sees home."""
+    first = pick_satellite(home)
+    if first is None:
+        return []
+    return [first] + sorted((s for s in SATS if s != first), key=lambda s: -s)
+
+
+def owner_mask(sat: int, lon, sats) -> "np.ndarray":
+    """True for the flashes (by longitude) that ``sat`` counts when ``sats`` are used together: each flash belongs
+    to the satellite whose sub-point is nearest in longitude, so a flash both satellites saw is counted once."""
+    import numpy as np
+    lon = np.asarray(lon, float)
+    if len(sats) <= 1:
+        return np.ones(lon.shape, bool)
+    def dl(s):
+        return np.abs((lon - SATS[s][1] + 180.0) % 360.0 - 180.0)
+    mine = dl(sat)
+    keep = np.ones(lon.shape, bool)
+    for s in sats:
+        if s != sat:
+            keep &= mine < dl(s) if s < sat else mine <= dl(s)
+    return keep
+
+
+def sat_label(sats) -> str:
+    return " + ".join(f"GOES-{s}" for s in sats)
 
 
 def dist_km(home, lat, lon):
@@ -229,38 +262,54 @@ def window_slots(w0: float, w1: float) -> tuple[float, float, int]:
     return a, b, int(round((b - a) / SLOT_S))
 
 
-def count_window(home, sat: int, w0: float, w1: float, source, cache: dict | None = None, workers: int = 8) -> dict:
-    """Flashes per ring in the window. ``cache`` (key -> distances) lets windows that overlap share downloads."""
+def count_window(home, sat, w0: float, w1: float, source, cache: dict | None = None, workers: int = 8) -> dict:
+    """Flashes per ring in the window, from one satellite (an int) or several (a list: each flash counted once, by
+    ``owner_mask``). ``cache`` ((sat, key) -> distances) lets windows that overlap share downloads."""
     import numpy as np
+    sats = [sat] if isinstance(sat, int) else list(sat)
     a, b, expected = window_slots(w0, w1)
-    files = source.list(sat, a, b)
     cache = {} if cache is None else cache
+    parts, by_sat = [], {}
+    for s in sats:
+        files = source.list(s, a, b)
 
-    def one(key):
-        if key not in cache:
-            try:
-                lat, lon = flash_positions(source.get(sat, key))
-            except OSError:
-                return None                             # a broken file counts as a missing one
-            cache[key] = dist_km(home, lat, lon).astype(np.float32)
-        return cache[key]
-    with cf.ThreadPoolExecutor(max(1, workers)) as ex:
-        parts = list(ex.map(one, [k for k, _ in files]))
-    good = [p for p in parts if p is not None]
-    d = np.concatenate(good) if good else np.zeros(0, np.float32)
-    return {"start_utc": iso(a), "minutes": round((b - a) / 60, 2), "files": len(good), "files_expected": expected,
+        def one(key, s=s):
+            ck = (s, key, tuple(sats))
+            if ck not in cache:
+                try:
+                    lat, lon = flash_positions(source.get(s, key))
+                except OSError:
+                    return None                         # a broken file counts as a missing one
+                keep = owner_mask(s, lon, sats)
+                cache[ck] = dist_km(home, lat[keep], lon[keep]).astype(np.float32)
+            return cache[ck]
+        with cf.ThreadPoolExecutor(max(1, workers)) as ex:
+            got = [p for p in ex.map(one, [k for k, _ in files]) if p is not None]
+        by_sat[str(s)] = len(got)
+        parts += got
+    d = np.concatenate(parts) if parts else np.zeros(0, np.float32)
+    return {"start_utc": iso(a), "minutes": round((b - a) / 60, 2), "files": sum(by_sat.values()),
+            "files_expected": expected * len(sats), "files_by_sat": by_sat,
             "flashes_in_view": int(d.size),
             "within_km": {str(r): int((d <= r).sum()) for r in RINGS_KM},
             "nearest_km": float(d.min()) if d.size else None}
 
 
 def covered(c: dict) -> bool:
-    return c["files"] >= MIN_COVER * c["files_expected"]
+    return not uncovered_sats(c)
+
+
+def uncovered_sats(c: dict) -> list[int]:
+    """The satellites with too few of a window's files."""
+    per = c.get("files_by_sat") or {"0": c["files"]}
+    exp = c["files_expected"] / max(1, len(per))
+    return [int(s) for s, n in per.items() if n < MIN_COVER * exp]
 
 
 def rate(c: dict, ring: int) -> float:
-    """Flashes per minute of satellite time actually covered."""
-    mins = c["files"] * SLOT_S / 60.0
+    """Flashes per minute of satellite time actually covered (per satellite: the files of all satellites together
+    cover the same minutes)."""
+    mins = c["files"] / max(1, len(c.get("files_by_sat") or {"0": 0})) * SLOT_S / 60.0
     return c["within_km"][str(ring)] / mins if mins > 0 else 0.0
 
 
@@ -329,23 +378,40 @@ def check_alert(row: dict, rows: list[dict], source, home, now: float | None = N
                                           **extra}}
     if home is None:
         return unknown("no_home_position")
-    sat = pick_satellite(home)
-    if sat is None:
+    sats = sats_for(home)
+    if not sats:
         return unknown("outside_coverage")
     w = windows_for(row, rows)
     if now < w["alert"][1] + READY_S:
         return {"status": "pending", "why": "the alert window is not over yet"}
     old = now - w["alert"][1] > GIVE_UP_S
-    a = count_window(home, sat, *w["alert"], source, cache)
-    extra = {"satellite": f"GOES-{sat}", "window_min": round((PRE_S + POST_S) / 60)}
-    if not covered(a):
-        if not old:
+    dropped = []
+    while True:
+        a = count_window(home, sats, *w["alert"], source, cache)
+        extra = {"satellite": sat_label(sats), "window_min": round((PRE_S + POST_S) / 60)}
+        if dropped:
+            extra["satellites_missing"] = [f"GOES-{s}" for s in dropped]
+        miss = uncovered_sats(a)
+        if not miss:
+            b = count_window(home, sats, *w["reference"], source, cache)
+            miss = uncovered_sats(b)
+            if not miss:
+                break
+            stage = "reference"
+        else:
+            stage = "alert"
+        if stage == "alert" and not old and (sats[0] in miss or now - w["alert"][1] < SECONDARY_WAIT_S):
+            # files still arriving: ask again later (a late SECONDARY satellite is waited for only a little while)
             return {"status": "pending", "why": f"satellite files not there yet ({a['files']} of {a['files_expected']})"}
-        return unknown("no_satellite_data", alert=_public(a), **extra)
-    b = count_window(home, sat, *w["reference"], source, cache)
+        keep = [s for s in sats if s not in miss]
+        if not keep:
+            if stage == "alert":
+                return unknown("no_satellite_data", alert=_public(a), **extra)
+            return unknown("no_reference_data", alert=_public(a), reference=_public(b),
+                           nearest_flash=nearest_bucket(a["nearest_km"]), **extra)
+        dropped += miss
+        sats = keep
     near = nearest_bucket(a["nearest_km"])
-    if not covered(b):
-        return unknown("no_reference_data", alert=_public(a), reference=_public(b), nearest_flash=near, **extra)
     out = {**base, **judge(a, b), **extra, "alert": _public(a), "reference": _public(b),
            "reference_quiet": w["reference_quiet"], "nearest_flash": near,
            "per_min_within_1000km": [round(rate(a, 1000), 2), round(rate(b, 1000), 2)]}

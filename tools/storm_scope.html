@@ -1038,16 +1038,16 @@ async function pollGlm(){
 function renderGlm(d){
   const ps=$("p_sat");
   const stxt = {ok:"live", waiting:"waiting for files", idle:"starting", stale:"refreshing (shown data is old)", offline:"offline (no internet?)", error:"error", off:"off"}[d.status] || d.status;
-  ps.innerHTML = `<span class="dot ${d.status==="ok"?"ok":d.status==="off"?"":"warn"}"></span>${esc(d.sat||"satellite")} <b>${esc(stxt)}</b>`;
+  ps.innerHTML = `<span class="dot ${d.status==="ok"?"ok":d.status==="off"?"":"warn"}"></span>${esc(d.sats||d.sat||"satellite")} <b>${esc(stxt)}</b>`;
   const hidden = MAP.homeHidden || d.home_hidden;
   if (d.sun_at_home && !hidden) $("p_sun").innerHTML = `sky at the station: <b>${esc(d.sun_at_home)}</b>`;
   const s=d.summary;
   $("mapnote").textContent = d.status==="off" ? "satellite view is off ("+(d.why||"")+")" :
-    `NOAA ${d.sat} GLM · ${d.files}/${d.files_expected} files of 20 s · newest ${d.newest_t?utc(d.newest_t):"–"} UTC` +
+    `NOAA ${d.sats||d.sat} GLM · ${d.files}/${d.files_expected} files of 20 s · newest ${d.newest_t?utc(d.newest_t):"–"} UTC` +
     (d.error?` · ${d.error}`:"") + (s?` · ${fmt(s.n_flashes)} flashes in 30 min`:"") + " · outlines: Natural Earth";
   // world tab number
   if (s && s.covered_min) { const r = s.n_flashes/(Math.min(30,s.covered_min)*60); $("glmrate").textContent = fmt(r,1);
-    $("glmratenote").textContent = `flashes per second over the ${d.sat} view right now, vs about 44 per second for the whole Earth.`; }
+    $("glmratenote").textContent = `flashes per second over the ${d.sats||d.sat} view right now, vs about 44 per second for the whole Earth.`; }
   const rg=$("rings");
   const strongNow = (()=>{ const l = STORM && STORM.legs && STORM.legs[STORM.legs.length-1]; return l && l.conf_rate!=null ? l.conf_rate : null; })();
   if (hidden){ rg.innerHTML = `<p class="explain">Station hidden: distance rings and the nearest-flash distance are not shown, so a screenshot cannot place the station. The map still shows every flash.</p>`; }
@@ -1108,7 +1108,7 @@ function renderMatch(d){
   else h = `<p>${m.obs} of ${m.n} strong clicks lined up, and about ${fmt(m.chance,1)} would by pure luck. <b>Not clearly more than luck
       right now.</b> That is normal when the storms are far away: beyond 2,000 km the radio still hears big strokes, but they can't be
       matched one by one.</p>`;
-  h += `<p class="note">Timing model: flash time + ${fmt(m.lag_ms,1)} ms offset ${m.lag_fitted?`(fitted live from the spike, z = ${fmt(m.lag_z,0)})`:"(no clear spike right now, so the default of 0 ms is used)"} +
+  h += `<p class="note">Timing model: flash time + ${fmt(m.lag_ms,1)} ms offset ${m.lag_fitted?`(fitted live from the spike, z = ${fmt(m.lag_z,0)})`:(m.calibration&&m.calibration.locked?`(no clear spike right now, so the offset calibrated over ${m.calibration.days_with_clicks} nights, ${fmt(m.lag_prior_ms,1)} ms, is used)`:"(no clear spike right now, so the default of 0 ms is used)")} +
      3.75 ms per 1,000 km. Window ±${fmt(m.window_ms,1)} ms. Luck is measured by re-running the test with the satellite clock shifted ${m.shifts} times by 5-58 s.</p>
      <details class="why"><summary>More detail, for the curious</summary><p class="note">${fmt(m.groups)} satellite light pulses within ${fmt(m.cap_km)} km
      (${fmt(m.group_rate_per_s,2)}/s). A cruder luck estimate that ignores how flashes bunch together in time gives ${fmt(m.chance_poisson,1)} (an upper bound).</p></details>`;
@@ -1116,6 +1116,7 @@ function renderMatch(d){
   $("histnote").innerHTML = `Every bar counts click-and-flash pairs (each flash's first light pulse) by how far apart their timing is once
     the travel time is taken out. Luck gives a low, roughly even floor (it can tilt when flashes bunch up in time). Lightning the radio
     really heard piles up in a <b>spike at the receiver's timing offset</b> (ideally 0 ms; ${m.lag_fitted ? `fitted live at <b>${fmt(m.lag_ms,1)} ms</b>` : "no clear spike right now"}).
+    ${m.calibration ? (m.calibration.locked ? `Night-by-night calibration: <b>${fmt(m.calibration.lag_ms,1)} ms</b> from ${m.calibration.n_clicks} clean clicks over ${m.calibration.days_with_clicks} nights.` : `Night-by-night calibration: ${m.calibration.days_with_clicks||0} night(s) with clean clicks so far; it is used once the spike is clear over at least 3 nights.`) : ""}
     The shaded band is the ±${fmt(m.window_ms,1)} ms match window around ${fmt(m.lag_ms,1)} ms.`;
   $("mchancenote").innerHTML = `Distances are given only as wide bins. A single match can still be luck: ${m.obs ?
     `right now about <b>${fmt(Math.min(100,100*m.chance/Math.max(1,m.obs)),0)}%</b> of matches are expected to be chance.` : "there are no matches to judge yet."}`;

@@ -29,7 +29,9 @@ timeout_seconds = 10
 
 [satellite]
 enabled = true              # check every rise against the GOES lightning satellite (writes alerts_checked.jsonl)
-notify = true               # ...and send a follow-up for the rises that were announced
+notify = true               # ...and send a follow-up for the rises that were announced (when gate = false)
+gate = true                 # hold a rise until the satellite answered, then send ONE message with the verdict
+gate_wait_minutes = 25      # ...but announce it anyway (verdict follows) when no answer came by then
 delay_minutes = 8           # first try this long after the alert time (the satellite files need a few minutes)
 retry_minutes = 5           # not there yet / no network: try again after this long
 give_up_hours = 6           # ...until the alert is this old

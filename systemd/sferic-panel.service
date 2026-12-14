@@ -1,0 +1,33 @@
+# The live storm page (tools/storm_panel.py) as a systemd --user service. NOT installed or enabled by anything in
+# this repo.
+#
+# It only reads the watcher's files, and serves the page on THIS computer only (127.0.0.1:8647). While a page is
+# open it fetches the public GOES lightning files (about 2 MB a minute for both satellites); with no page open it
+# downloads nothing. It never touches the radio.
+#
+# Install by hand when wanted:
+#   cp ~/Projects/sferic-watch/systemd/sferic-panel.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now sferic-panel       # start now and at every login
+#   then open http://127.0.0.1:8647
+# Remove:
+#   systemctl --user disable --now sferic-panel && rm ~/.config/systemd/user/sferic-panel.service
+# Paths assume the repo at ~/Projects/sferic-watch and the venv at ~/Projects/.venv; edit the lines if not.
+
+[Unit]
+Description=sferic-watch live storm page (http://127.0.0.1:8647)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/sferic-watch
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/Projects/.venv/bin/python tools/storm_panel.py --live --port 8647
+Restart=on-failure
+RestartSec=20
+MemoryMax=1G
+Nice=10
+CPUQuota=50%
+
+[Install]
+WantedBy=default.target

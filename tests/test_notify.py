@@ -318,8 +318,8 @@ def test_watchdog_ignores_the_old_heartbeat_of_a_fresh_restart(tmp_path):
 
 # ---------------------------------------------------------------- satellite follow-up
 
-def sat_box(tmp_path):
-    b = Box(tmp_path, satellite={"enabled": True}, watchdog={"enabled": False})
+def sat_box(tmp_path, gate=False):
+    b = Box(tmp_path, satellite={"enabled": True, "gate": gate}, watchdog={"enabled": False})
     b.step()
     return b
 
@@ -364,3 +364,73 @@ def test_satellite_followup_gives_up_and_survives_a_restart(tmp_path):
     assert len(b.checks) == 2 and b.shown[-1][0] == "Satellite check not possible"
     b.step(T0 + 60 + 7 * 3600)
     assert len(b.checks) == 2
+
+
+# ---------------------------------------------------------------- satellite-checked alerts (gate)
+
+CONFIRMED = {"status": "done", "row": {"t": T0 + 60, "to": "storm", "verdict": "confirmed", "confirmed_ring_km": 1000,
+                                       "window_min": 20, "alert": {"within_km": {"1000": 88}},
+                                       "reference": {"within_km": {"1000": 3}}}}
+
+
+def test_gate_holds_a_rise_and_sends_one_message_with_the_verdict(tmp_path):
+    b = sat_box(tmp_path, gate=True)
+    put(b.d, [alert(T0 + 60, "quiet", "storm")])
+    b.step(T0 + 120)
+    assert b.shown == []                                     # held
+    b.step(T0 + 60 + 8 * 60 + 1)
+    assert b.checks == [T0 + 60] and b.shown == []           # checker said "pending": still held
+    b.check_result = CONFIRMED
+    b.step(T0 + 60 + 8 * 60 + 302)
+    assert len(b.shown) == 1
+    title, body, urg = b.shown[0]
+    assert title == "Lightning STORM: confirmed by satellite" and urg == "critical" and "88 flashes" in body
+    assert "88" not in b.pushed[0]["text"] and "confirmed by satellite" in b.pushed[0]["text"]
+    b.step(T0 + 5000)
+    assert len(b.shown) == 1
+
+
+def test_gate_not_seen_nearby_is_low_urgency_and_says_why(tmp_path):
+    b = sat_box(tmp_path, gate=True)
+    b.check_result = {"status": "done", "row": {"t": T0 + 60, "to": "severe", "verdict": "not_confirmed",
+                                                "why": "no_rise_within_2000km"}}
+    put(b.d, [alert(T0 + 60, "quiet", "severe")])
+    b.step(T0 + 1000)
+    title, body, urg = b.shown[0]
+    assert title == "Radio says SEVERE, satellite sees no rise nearby" and urg == "low"
+    assert "distant storms" in body and "interference" in body
+
+
+def test_gate_announces_anyway_after_the_wait_and_the_verdict_follows(tmp_path):
+    b = sat_box(tmp_path, gate=True)
+    put(b.d, [alert(T0 + 60, "quiet", "storm")])
+    b.step(T0 + 120)
+    b.step(T0 + 60 + 25 * 60 + 1)                            # no verdict in 25 minutes
+    assert len(b.shown) == 1 and b.shown[0][0].startswith("Lightning activity is STORM")
+    assert "not finished" in b.shown[0][1]
+    b.check_result = CONFIRMED
+    b.step(T0 + 60 + 40 * 60)
+    assert len(b.shown) == 2 and b.shown[1][0] == "Confirmed by satellite: 88 flashes within 1000 km"
+
+
+def test_gate_keeps_the_order_when_quiet_comes_before_the_verdict(tmp_path):
+    b = sat_box(tmp_path, gate=True)
+    put(b.d, [alert(T0 + 60, "quiet", "storm"), alert(T0 + 300, "storm", "quiet")])
+    b.step(T0 + 400)
+    assert b.shown == []                                     # the quiet waits for its rise
+    b.check_result = CONFIRMED
+    b.step(T0 + 60 + 8 * 60 + 1)
+    assert [s[0] for s in b.shown] == ["Lightning STORM: confirmed by satellite", "Lightning activity is back to quiet"]
+    assert "held_after" not in json.loads((b.d / nt.STATE_NAME).read_text())
+
+
+def test_gate_gives_up_with_one_message_and_survives_a_restart(tmp_path):
+    b = sat_box(tmp_path, gate=True)
+    b.cfg["satellite"]["gate_wait_minutes"] = 24 * 60
+    put(b.d, [alert(T0 + 60, "quiet", "severe")])
+    b.step(T0 + 120)
+    b.n = b.make()
+    b.check_result = {"status": "error", "why": "NOAA bucket not reachable (URLError)"}
+    b.step(T0 + 60 + 6 * 3600 + 400)
+    assert len(b.shown) == 1 and "Satellite check not possible" in b.shown[0][1]
+    assert b.shown[0][0].startswith("Lightning activity is SEVERE")

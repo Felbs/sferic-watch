@@ -15,8 +15,13 @@ What it announces (defaults; ``~/.config/sferic-watch/notify.toml`` changes them
   * nothing from before its first start, and nothing older than ``max_age_minutes`` after it was down;
   * once, that the watcher looks dead: ``state.json`` heartbeat older than ``stale_minutes`` while systemd says the
     service is active (or failed). Silent when the service was stopped on purpose (inactive);
-  * a follow-up after each announced rise: what the GOES lightning satellite saw (sferic_watch/glm_check.py, run as
-    a child process with a time limit).
+  * satellite-checked alerts (``[satellite] gate = true``, the default): a rise is held until the GOES lightning
+    satellites have been asked (sferic_watch/glm_check.py, run as a child process with a time limit, about 8-12
+    minutes after the alert) and then announced ONCE with the verdict: "confirmed by satellite", "lightning in range
+    but no rise", or "satellite sees no rise nearby: probably distant storms or interference" (that last one at low
+    urgency). When no verdict comes within ``gate_wait_minutes`` the plain alert goes out, and the verdict follows
+    when it comes. A return to quiet waits for the held rise, so the order stays right. With ``gate = false`` the
+    alert goes out at once and the satellite's verdict follows as a second message (the old behaviour).
 
 Phone push: one generic webhook, OFF unless ``[webhook] url`` is set. Only the level/time sentence is sent, never a
 position and never the satellite counts.
@@ -48,7 +53,7 @@ DEFAULTS = {
                "poll_seconds": 5.0},
     "watchdog": {"enabled": True, "unit": "sferic-watch.service", "stale_minutes": 5.0},
     "webhook": {"url": "", "auth_header": "", "format": "text", "timeout_seconds": 10.0},
-    "satellite": {"enabled": True, "notify": True, "delay_minutes": 8.0, "retry_minutes": 5.0, "give_up_hours": 6.0,
+    "satellite": {"enabled": True, "notify": True, "gate": True, "gate_wait_minutes": 25.0, "delay_minutes": 8.0, "retry_minutes": 5.0, "give_up_hours": 6.0,
                   "timeout_seconds": 600.0},
 }
 
@@ -100,6 +105,11 @@ def read_alerts(state_dir: str, since_t: float | None = None) -> list[dict]:
             if since_t is None or t > since_t:
                 rows[(t, r["to"])] = r
     return [rows[k] for k in sorted(rows)]
+
+
+def _alert_core(row: dict) -> dict:
+    """What a held alert needs later for its words."""
+    return {k: row.get(k) for k in ("utc", "t", "from", "to", "ratio", "baseline_source")}
 
 
 def is_rise(row: dict) -> bool:
@@ -200,6 +210,42 @@ def satellite_message(result: dict) -> dict:
         body = f"For {head}: {why}. The alert is neither confirmed nor denied."
         text = f"{APP_NAME}: satellite check of {head} was not possible"
     return {"title": title, "body": body, "urgency": "normal", "level": "satellite", "text": text}
+
+
+def gated_message(alert: dict, result: dict) -> dict:
+    """ONE message for a held rise: the radio's level together with the satellite's verdict. ``alert`` is the alert
+    row, ``result`` the glm_check answer. ``text`` (the phone form) carries no counts and no distances."""
+    base = level_message(alert)
+    row = result.get("row") or {}
+    v, lvl, when = row.get("verdict"), str(alert["to"]).upper(), _clock(float(alert["t"]))
+    x = _times(alert.get("ratio"))
+    heard = f"The radio hears much more lightning than usual{f' ({x})' if x else ''} since {when}."
+    if v == "confirmed":
+        ring = row.get("confirmed_ring_km")
+        n = (row.get("alert") or {}).get("within_km", {}).get(str(ring))
+        b = (row.get("reference") or {}).get("within_km", {}).get(str(ring))
+        mins = row.get("window_min")
+        return {"title": f"Lightning {lvl}: confirmed by satellite", "urgency": base["urgency"], "level": alert["to"],
+                "body": f"{heard} The GOES lightning satellites saw {n} flashes within {ring} km of home in {mins} "
+                        f"minutes ({b} in a quiet {mins} minutes before).",
+                "text": f"{APP_NAME}: lightning activity is {lvl}, confirmed by satellite, {when}"}
+    if v == "not_confirmed" and row.get("why") == "lightning_present_no_rise":
+        return {"title": f"Lightning {lvl} by radio; satellite: lightning in range, no rise", "urgency": "normal",
+                "level": alert["to"],
+                "body": f"{heard} The satellites see lightning within 1000 km of home, but no more than before "
+                        "the alert.",
+                "text": f"{APP_NAME}: lightning activity is {lvl} by radio; the satellite sees lightning in range "
+                        f"but no rise, {when}"}
+    if v == "not_confirmed":
+        return {"title": f"Radio says {lvl}, satellite sees no rise nearby", "urgency": "low", "level": alert["to"],
+                "body": f"{heard} The GOES satellites saw no rise in lightning within 2000 km of home, so this is "
+                        "probably distant storms (the radio hears thousands of km at night) or interference. "
+                        "Not proof of a false alarm: the satellites miss some flashes.",
+                "text": f"{APP_NAME}: {lvl} by radio only, not seen nearby by satellite (probably distant storms or "
+                        f"interference), {when}"}
+    why = satellite_message(result)["body"].split(": ", 1)[-1]
+    return {**base, "body": base["body"] + f" Satellite check not possible: {why}",
+            "text": base["text"] + " (satellite check not possible)"}
 
 
 # ======================================================================================= senders
@@ -403,18 +449,26 @@ class Notifier:
             return 0
         rows = read_alerts(self.dir, since_t=float(st["last_t"]))
         n = 0
+        sat = self.cfg["satellite"]
         for row in rows:
             why = self.decide(row)
             announced = why is None
-            if announced:
+            check = sat.get("enabled", True) and is_rise(row) \
+                and self.now() - float(row["t"]) < float(sat["give_up_hours"]) * 3600
+            hold = announced and check and sat.get("gate", True)
+            if hold:
+                self.log(f"alert {row['from']} -> {row['to']} at {row.get('utc')}: held for the satellite check")
+            elif announced and row["to"] == "quiet" and any(j.get("hold") for j in st["pending_checks"]):
+                st.setdefault("held_after", []).append(_alert_core(row))
+                self.log(f"alert -> quiet at {row.get('utc')}: waits for the held rise")
+            elif announced:
                 self.announce(level_message(row))
                 n += 1
             else:
                 self.log(f"alert {row['from']} -> {row['to']} at {row.get('utc')}: not announced ({why})")
-            sat = self.cfg["satellite"]
-            if sat.get("enabled", True) and is_rise(row) \
-                    and self.now() - float(row["t"]) < float(sat["give_up_hours"]) * 3600:
-                st["pending_checks"].append({"t": float(row["t"]), "to": row["to"], "announced": announced,
+            if check:
+                st["pending_checks"].append({"t": float(row["t"]), "to": row["to"], "announced": announced and not hold,
+                                             "hold": hold, "alert": _alert_core(row),
                                              "due": float(row["t"]) + float(sat["delay_minutes"]) * 60, "tries": 0})
             st["last_t"] = float(row["t"])
         return n
@@ -426,6 +480,13 @@ class Notifier:
         keep = []
         for job in st["pending_checks"]:
             now = self.now()
+            alert = job.get("alert") or {"t": job["t"], "to": job["to"], "from": "quiet"}
+            if job.get("hold") and now - job["t"] > float(sat.get("gate_wait_minutes", 25.0)) * 60:
+                self.announce({**level_message(alert), "body": level_message(alert)["body"]
+                               + " The satellite check is not finished yet; its answer follows."})
+                self.log(f"held {job['to']} alert: no satellite verdict in {sat.get('gate_wait_minutes')} min, "
+                         "announced without it")
+                job["hold"], job["announced"] = False, True
             if now < job["due"]:
                 keep.append(job)
                 continue
@@ -434,22 +495,29 @@ class Notifier:
             if status == "done":
                 v = (res.get("row") or {}).get("verdict")
                 self.log(f"satellite check of the {job['to']} alert: {v}")
-                if job.get("announced") and sat.get("notify", True):
+                if job.get("hold"):
+                    self.announce(gated_message(alert, res))
+                elif job.get("announced") and sat.get("notify", True):
                     self.announce(satellite_message(res))
                 continue
             job["tries"] = int(job.get("tries", 0)) + 1
             if now - job["t"] > float(sat["give_up_hours"]) * 3600:
                 self.log(f"satellite check of the {job['to']} alert: gave up after {job['tries']} tries "
                          f"({res.get('why', status)})")
-                if job.get("announced") and sat.get("notify", True):
-                    self.announce(satellite_message({"status": "gave_up", "why": "gave_up",
-                                                     "row": {"t": job["t"], "to": job["to"], "why": "gave_up"}}))
+                gave = {"status": "gave_up", "why": "gave_up", "row": {"t": job["t"], "to": job["to"], "why": "gave_up"}}
+                if job.get("hold"):
+                    self.announce(gated_message(alert, gave))
+                elif job.get("announced") and sat.get("notify", True):
+                    self.announce(satellite_message(gave))
                 continue
             job["due"] = now + float(sat["retry_minutes"]) * 60
             self.log(f"satellite check of the {job['to']} alert: not yet ({res.get('why', status)}), "
                      f"again in {sat['retry_minutes']:g} min")
             keep.append(job)
         st["pending_checks"] = keep
+        if st.get("held_after") and not any(j.get("hold") for j in keep):
+            for row in st.pop("held_after"):          # a return to quiet that waited for its held rise
+                self.announce(level_message(row))
 
     # ---------------------------------------------------------------- is the watcher alive
 

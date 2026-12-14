@@ -1,0 +1,22 @@
+# One run of the night-by-night timing calibration (tools/lag_calib.py run), started by sferic-lagcalib.timer.
+# Reads the watcher's archived days, fetches at most about 120 MB of public GOES lightning files per new day (none
+# for a day without trusted minutes) and writes lag_calib.jsonl / lag_calib.json beside the watcher's files.
+#
+# Install by hand when wanted (both files):
+#   cp ~/Projects/sferic-watch/systemd/sferic-lagcalib.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now sferic-lagcalib.timer
+# Result in plain words:  ~/Projects/.venv/bin/python ~/Projects/sferic-watch/tools/lag_calib.py show
+
+[Unit]
+Description=sferic-watch night-by-night radio-vs-satellite timing calibration
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/sferic-watch
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/Projects/.venv/bin/python tools/lag_calib.py run
+MemoryMax=1500M
+Nice=15
+CPUQuota=50%
+TimeoutStartSec=3h
